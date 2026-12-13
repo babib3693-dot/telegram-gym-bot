@@ -1,12 +1,13 @@
 const express = require("express");
 const fs = require("fs");
+const crypto = require("crypto");
 const path = require("path");
 const Database = require("better-sqlite3");
 const TelegramBot = require("node-telegram-bot-api");
 
 const BOT_TOKEN = process.env.BOT_TOKEN || "9290805998:AAFHrY-mJpa5xKjg9Uup4-4qtAA-Dnov-qA";
 const SUPER_ADMIN_ID = Number(process.env.SUPER_ADMIN_ID || 8679907355);
-const APP_URL = process.env.APP_URL || "https://your-domain.com";
+const APP_URL = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || "https://your-domain.com";
 const PORT = process.env.PORT || 3000;
 
 const MAX_SUB_ADMINS = 10;
@@ -56,7 +57,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const db = new Database(path.join(__dirname, "gym.sqlite"));
+const db = new Database(process.env.DB_PATH || path.join(__dirname, "gym.sqlite"));
 db.pragma("journal_mode = WAL");
 
 db.exec(`
@@ -149,7 +150,10 @@ function buildDailyMotivationMessage(user, now = new Date()) {
 
 const app = express();
 app.use(express.json({ limit: "10mb" }));
-app.use(express.static(__dirname));
+// Only expose the two mini-app pages (not server.js or the database)
+app.get("/", (req, res) => res.send("Gym bot is running ✅"));
+app.get("/index.html", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+app.get("/admin.html", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
 app.use("/uploads", express.static(UPLOADS_DIR));
 
 const adminAwaitingId = new Set();
@@ -250,11 +254,14 @@ function activate30Days(targetUserId) {
 }
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
+bot.on("polling_error", (err) => console.error("Polling error:", err.message));
+process.on("unhandledRejection", (err) => console.error("Unhandled:", err));
+process.on("uncaughtException", (err) => console.error("Uncaught:", err));
 
 async function sendDaily10AmMotivations(now = new Date()) {
   const eatTime = new Date(now.getTime() + 3 * 60 * 60 * 1000);
   const hour = eatTime.getUTCHours();
-  if (hour !== 16) return;
+  if (hour !== 10) return; // 10:00 AM Ethiopia time
 
   const activeUsers = db.prepare("SELECT * FROM users WHERE status = 'active'").all();
   for (const u of activeUsers) {
@@ -628,8 +635,37 @@ bot.on("callback_query", async (query) => {
   }
 });
 
-app.get("/api/member", (req, res) => {
-  const userId = Number(req.query.userId || 0);
+// AUTH-START
+function verifyInitData(initData) {
+  try {
+    const p = new URLSearchParams(initData || "");
+    const hash = p.get("hash");
+    if (!hash) return null;
+    p.delete("hash");
+    const str = [...p.entries()].map(([k, v]) => `${k}=${v}`).sort().join("\n");
+    const secret = crypto.createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
+    const calc = crypto.createHmac("sha256", secret).update(str).digest("hex");
+    if (calc !== hash) return null;
+    if (Date.now() / 1000 - Number(p.get("auth_date") || 0) > 86400) return null;
+    return JSON.parse(p.get("user")).id;
+  } catch (_) {
+    return null;
+  }
+}
+function auth(req, res, next) {
+  const id = verifyInitData(req.get("x-init-data"));
+  if (!id) return res.status(401).json({ error: "ማረጋገጫ አልተሳካም — ከቴሌግራም ቦት ውስጥ ይክፈቱ" });
+  req.tgId = id;
+  next();
+}
+function adminOnly(req, res, next) {
+  if (!isAdmin(req.tgId)) return res.status(403).json({ error: "አድሚን አይደሉም" });
+  next();
+}
+// AUTH-END
+
+app.get("/api/member", auth, (req, res) => {
+  const userId = req.tgId;
   const row = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
   if (!row) {
     return res.json({
@@ -650,11 +686,9 @@ app.get("/api/member", (req, res) => {
   res.json({ ...state, motivationMessage });
 });
 
-app.post("/api/proof", (req, res) => {
-  const { userId, name, proofText, photoBase64 } = req.body;
-  if (!userId) return res.status(400).json({ error: "userId ያስፈልጋል" });
-
-  const idNum = Number(userId);
+app.post("/api/proof", auth, (req, res) => {
+  const { name, proofText, photoBase64 } = req.body;
+  const idNum = req.tgId;
   const existing = db.prepare("SELECT * FROM users WHERE id = ?").get(idNum);
   const memberName = name || existing?.name || `User ${idNum}`;
 
@@ -686,7 +720,7 @@ app.post("/api/proof", (req, res) => {
   res.json({ ok: true, photoPath });
 });
 
-app.get("/api/admin/overview", (req, res) => {
+app.get("/api/admin/overview", auth, adminOnly, (req, res) => {
   const search = (req.query.search || "").trim().toLowerCase();
   const statusFilter = (req.query.status || "all").toLowerCase();
 
@@ -717,20 +751,17 @@ app.get("/api/admin/overview", (req, res) => {
   });
 });
 
-app.post("/api/admin/start-user", (req, res) => {
-  const { adminId, targetUserId } = req.body;
-  if (!isAdmin(adminId)) {
-    return res.status(403).json({ error: "አድሚን አይደሉም" });
-  }
+app.post("/api/admin/start-user", auth, adminOnly, (req, res) => {
+  const { targetUserId } = req.body;
   const updated = activate30Days(targetUserId);
   if (!updated) return res.status(404).json({ error: "ተጠቃሚ አልተገኘም" });
 
   res.json({ ok: true, user: updated });
 });
 
-app.post("/api/admin/add-subadmin", (req, res) => {
-  const { superAdminId, newAdminId } = req.body;
-  if (!isSuperAdmin(superAdminId)) {
+app.post("/api/admin/add-subadmin", auth, (req, res) => {
+  const { newAdminId } = req.body;
+  if (!isSuperAdmin(req.tgId)) {
     return res.status(403).json({ error: "ዋናው አድሚን ብቻ አዲስ አድሚን መሰየም ይችላል" });
   }
   if (getSubAdminCount() >= MAX_SUB_ADMINS) {
@@ -752,9 +783,9 @@ app.post("/api/admin/add-subadmin", (req, res) => {
   });
 });
 
-app.post("/api/admin/remove-subadmin", (req, res) => {
-  const { superAdminId, targetAdminId } = req.body;
-  if (!isSuperAdmin(superAdminId)) {
+app.post("/api/admin/remove-subadmin", auth, (req, res) => {
+  const { targetAdminId } = req.body;
+  if (!isSuperAdmin(req.tgId)) {
     return res.status(403).json({ error: "ዋናው አድሚን ብቻ ንዑስ አድሚን ማንሳት ይችላል" });
   }
   const idNum = Number(targetAdminId);
@@ -770,6 +801,6 @@ app.post("/api/admin/remove-subadmin", (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, "0.0.0.0", () => {
   console.log(`Gym server running on http://localhost:${PORT} | Super Admin: ${SUPER_ADMIN_ID}`);
 });

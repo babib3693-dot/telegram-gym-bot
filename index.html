@@ -81,12 +81,14 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const tgUser = tg?.initDataUnsafe?.user;
-    const userId = Number(urlParams.get("userId") || tgUser?.id || 1001);
+    const initData = tg?.initData || "";
     const defaultName = tgUser ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") : "";
 
+    function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
     async function loadMember() {
-      const res = await fetch(`/api/member?userId=${userId}`);
+      const res = await fetch("/api/member", { headers: { "x-init-data": initData } });
       const data = await res.json();
+      if (data.error) { document.getElementById("memberInfo").textContent = data.error; return; }
       const badgeClass = data.status === "active" ? "active" : data.status === "expired" ? "expired" : "pending";
       const badgeText =
         data.status === "active"
@@ -96,8 +98,8 @@
           : "⏳ ክፍያ በመጠባበቅ ላይ";
 
       document.getElementById("memberInfo").innerHTML = `
-        <div><strong>ስም፡</strong> ${data.name || defaultName || "አባል"} (ID: ${data.id})</div>
-        <div><strong>ስልክ፡</strong> ${data.phone || "-"}</div>
+        <div><strong>ስም፡</strong> ${esc(data.name || defaultName || "አባል")} (ID: ${data.id})</div>
+        <div><strong>ስልክ፡</strong> ${esc(data.phone || "-")}</div>
         <div><strong>የኢትዮጵያ ቀን፡</strong> ${data.ethiopianDate}</div>
         <div style="margin-top:8px;"><span class="badge ${badgeClass}">${badgeText}</span></div>
         ${data.endDate ? `<div class="muted" style="margin-top:6px;">የሚያበቃበት፡ ${data.endDate.slice(0, 10)}</div>` : ""}
@@ -123,8 +125,8 @@
       }
       const res = await fetch("/api/proof", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId, name: defaultName, proofText, photoBase64 })
+        headers: { "Content-Type": "application/json", "x-init-data": initData },
+        body: JSON.stringify({ name: defaultName, proofText, photoBase64 })
       });
       const out = await res.json();
       document.getElementById("proofStatus").textContent = out.ok

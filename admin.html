@@ -60,7 +60,7 @@
     <h2 style="margin:0 0 6px;">🛡️ የጂም አድሚን ዳሽቦርድ</h2>
     <div class="row">
       <label class="muted">Admin ID:</label>
-      <input id="adminIdInput" type="number" value="8679907355" style="width:160px;" />
+      <input id="adminIdInput" type="number" value="8679907355" readonly style="width:160px;" />
       <button onclick="loadOverview()">🔄 አድስ</button>
     </div>
   </div>
@@ -97,6 +97,8 @@
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) tg.ready();
 
+    function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+    const H = { "Content-Type": "application/json", "x-init-data": tg?.initData || "" };
     const tgId = tg?.initDataUnsafe?.user?.id;
     if (tgId) document.getElementById("adminIdInput").value = tgId;
 
@@ -107,8 +109,9 @@
     async function loadOverview() {
       const search = encodeURIComponent(document.getElementById("searchInput").value || "");
       const status = encodeURIComponent(document.getElementById("statusFilter").value || "all");
-      const res = await fetch(`/api/admin/overview?search=${search}&status=${status}`);
+      const res = await fetch(`/api/admin/overview?search=${search}&status=${status}`, { headers: H });
       const data = await res.json();
+      if (data.error) { document.getElementById("pendingList").textContent = data.error; return; }
 
       document.getElementById("subCount").textContent = `${data.subAdminCount}/${data.maxSubAdmins}`;
 
@@ -123,8 +126,8 @@
       const pendingHtml = (data.pendingProofs || []).map((p) => `
         <div class="item">
           <div>
-            <div><strong>${p.name}</strong> (ID: ${p.user_id})</div>
-            <div class="muted">${p.proof_text || ""}</div>
+            <div><strong>${esc(p.name)}</strong> (ID: ${p.user_id})</div>
+            <div class="muted">${esc(p.proof_text || "")}</div>
             ${p.photo_path ? `<img class="proof-img" src="${p.photo_path}" alt="Proof" />` : ""}
           </div>
           <button class="green" onclick="startUser(${p.user_id})">✅ Start (30 ቀን)</button>
@@ -135,7 +138,7 @@
       const usersHtml = (data.users || []).map((u) => `
         <div class="item">
           <div>
-            <div><strong>${u.name}</strong> (ID: ${u.id}) — <span class="muted">${u.phone || "-"}</span></div>
+            <div><strong>${esc(u.name)}</strong> (ID: ${u.id}) — <span class="muted">${esc(u.phone || "-")}</span></div>
             <div class="muted">ሁኔታ: ${u.status} | የቀሩ ቀናት: ${u.daysLeft}</div>
           </div>
           <button class="green" onclick="startUser(${u.id})">✅ Start (30 ቀን)</button>
@@ -147,8 +150,8 @@
     async function startUser(targetUserId) {
       const res = await fetch("/api/admin/start-user", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ adminId: getAdminId(), targetUserId })
+        headers: H,
+        body: JSON.stringify({ targetUserId })
       });
       const out = await res.json();
       if (!out.ok) alert(out.error || "ስህተት");
@@ -159,8 +162,8 @@
       const newAdminId = Number(document.getElementById("newAdminIdInput").value);
       const res = await fetch("/api/admin/add-subadmin", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ superAdminId: getAdminId(), newAdminId })
+        headers: H,
+        body: JSON.stringify({ newAdminId })
       });
       const out = await res.json();
       if (!out.ok) alert(out.error || "ስህተት");
@@ -171,8 +174,8 @@
     async function removeSubAdmin(targetAdminId) {
       const res = await fetch("/api/admin/remove-subadmin", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ superAdminId: getAdminId(), targetAdminId })
+        headers: H,
+        body: JSON.stringify({ targetAdminId })
       });
       const out = await res.json();
       if (!out.ok) alert(out.error || "ስህተት");
