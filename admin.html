@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>የጂም አድሚን ዳሽቦርድ</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 0;
+      padding: 16px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, button {
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid #475569;
+      font-size: 14px;
+    }
+    input, select { background: #0f172a; color: #f8fafc; }
+    button {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.green { background: #16a34a; }
+    button.red { background: #dc2626; }
+    .item {
+      border-top: 1px solid #334155;
+      padding: 10px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .muted { color: #94a3b8; font-size: 13px; }
+    img.proof-img {
+      max-width: 120px;
+      border-radius: 8px;
+      margin-top: 6px;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 6px;">🛡️ የጂም አድሚን ዳሽቦርድ</h2>
+    <div class="row">
+      <label class="muted">Admin ID:</label>
+      <input id="adminIdInput" type="number" value="8679907355" style="width:160px;" />
+      <button onclick="loadOverview()">🔄 አድስ</button>
+    </div>
+  </div>
+
+  <div class="card" id="subAdminSection">
+    <h3 style="margin:0 0 8px;">👥 ተጨማሪ አድሚኖች (<span id="subCount">0/10</span>)</h3>
+    <div class="row">
+      <input id="newAdminIdInput" type="number" placeholder="አዲስ አድሚን Telegram ID" style="width:210px;" />
+      <button class="green" onclick="addSubAdmin()">➕ አድሚን መድብ</button>
+    </div>
+    <div id="adminsList" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px;">💳 የሚጠበቁ የክፍያ ማረጋገጫዎች</h3>
+    <div id="pendingList" class="muted">በመጫን ላይ...</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px;">📋 የጂም አባላት</h3>
+    <div class="row" style="margin-bottom:8px;">
+      <input id="searchInput" type="text" placeholder="በስም፣ በስልክ ወይም በID ፈልግ..." oninput="loadOverview()" />
+      <select id="statusFilter" onchange="loadOverview()">
+        <option value="all">ሁሉም</option>
+        <option value="active">ንቁ (Active)</option>
+        <option value="pending">በመጠባበቅ ላይ</option>
+        <option value="expired">ያለቀባቸው (Expired)</option>
+      </select>
+    </div>
+    <div id="usersList" class="muted">በመጫን ላይ...</div>
+  </div>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) tg.ready();
+
+    const tgId = tg?.initDataUnsafe?.user?.id;
+    if (tgId) document.getElementById("adminIdInput").value = tgId;
+
+    function getAdminId() {
+      return Number(document.getElementById("adminIdInput").value || 8679907355);
+    }
+
+    async function loadOverview() {
+      const search = encodeURIComponent(document.getElementById("searchInput").value || "");
+      const status = encodeURIComponent(document.getElementById("statusFilter").value || "all");
+      const res = await fetch(`/api/admin/overview?search=${search}&status=${status}`);
+      const data = await res.json();
+
+      document.getElementById("subCount").textContent = `${data.subAdminCount}/${data.maxSubAdmins}`;
+
+      const adminsHtml = (data.admins || []).map((a) => `
+        <div class="item">
+          <div><strong>ID ${a.id}</strong> <span class="muted">(${a.role === "super" ? "ዋና አድሚን" : "ንዑስ አድሚን"})</span></div>
+          ${a.role === "sub" ? `<button class="red" onclick="removeSubAdmin(${a.id})">🗑️ አንሳ</button>` : ""}
+        </div>
+      `).join("");
+      document.getElementById("adminsList").innerHTML = adminsHtml || `<div class="muted">ምንም አድሚን የለም</div>`;
+
+      const pendingHtml = (data.pendingProofs || []).map((p) => `
+        <div class="item">
+          <div>
+            <div><strong>${p.name}</strong> (ID: ${p.user_id})</div>
+            <div class="muted">${p.proof_text || ""}</div>
+            ${p.photo_path ? `<img class="proof-img" src="${p.photo_path}" alt="Proof" />` : ""}
+          </div>
+          <button class="green" onclick="startUser(${p.user_id})">✅ Start (30 ቀን)</button>
+        </div>
+      `).join("");
+      document.getElementById("pendingList").innerHTML = pendingHtml || `<div class="muted">የሚጠበቅ ክፍያ የለም</div>`;
+
+      const usersHtml = (data.users || []).map((u) => `
+        <div class="item">
+          <div>
+            <div><strong>${u.name}</strong> (ID: ${u.id}) — <span class="muted">${u.phone || "-"}</span></div>
+            <div class="muted">ሁኔታ: ${u.status} | የቀሩ ቀናት: ${u.daysLeft}</div>
+          </div>
+          <button class="green" onclick="startUser(${u.id})">✅ Start (30 ቀን)</button>
+        </div>
+      `).join("");
+      document.getElementById("usersList").innerHTML = usersHtml || `<div class="muted">ምንም አባል አልተገኘም</div>`;
+    }
+
+    async function startUser(targetUserId) {
+      const res = await fetch("/api/admin/start-user", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ adminId: getAdminId(), targetUserId })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      loadOverview();
+    }
+
+    async function addSubAdmin() {
+      const newAdminId = Number(document.getElementById("newAdminIdInput").value);
+      const res = await fetch("/api/admin/add-subadmin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ superAdminId: getAdminId(), newAdminId })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      document.getElementById("newAdminIdInput").value = "";
+      loadOverview();
+    }
+
+    async function removeSubAdmin(targetAdminId) {
+      const res = await fetch("/api/admin/remove-subadmin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ superAdminId: getAdminId(), targetAdminId })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      loadOverview();
+    }
+
+    loadOverview();
+  </script>
+</body>
+</html>

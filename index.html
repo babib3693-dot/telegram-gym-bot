@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>የጂም አባልነት — Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 0;
+      padding: 16px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .active { background: #14532d; color: #86efac; }
+    .pending { background: #713f12; color: #fde047; }
+    .expired { background: #7f1d1d; color: #fca5a5; }
+    input, textarea, button {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #475569;
+      font-size: 14px;
+    }
+    input, textarea { background: #0f172a; color: #f8fafc; }
+    button {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    .motivation {
+      background: #0f172a;
+      border-left: 4px solid #22c55e;
+      padding: 12px;
+      border-radius: 8px;
+      white-space: pre-line;
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    .muted { color: #94a3b8; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 8px;">🏋️ የጂም አባልነት ሁኔታ</h2>
+    <div id="memberInfo" class="muted">በመጫን ላይ...</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 6px;">💳 የክፍያ ማረጋገጫ ላክ</h3>
+    <div class="muted">ክፍያ ከፈጸሙ በኋላ ደረሰኝ/ፎቶ ወይም ማጣቀሻ ቁጥር ይላኩ።</div>
+    <input id="proofText" type="text" placeholder="ምሳሌ፡ Telebirr / CBE ደረሰኝ ቁጥር" />
+    <input id="proofPhoto" type="file" accept="image/*" />
+    <button id="sendProofBtn" onclick="submitProof()">📤 የክፍያ ማረጋገጫ ላክ</button>
+    <div id="proofStatus" class="muted" style="margin-top:8px;"></div>
+  </div>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) tg.ready();
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const tgUser = tg?.initDataUnsafe?.user;
+    const userId = Number(urlParams.get("userId") || tgUser?.id || 1001);
+    const defaultName = tgUser ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") : "";
+
+    async function loadMember() {
+      const res = await fetch(`/api/member?userId=${userId}`);
+      const data = await res.json();
+      const badgeClass = data.status === "active" ? "active" : data.status === "expired" ? "expired" : "pending";
+      const badgeText =
+        data.status === "active"
+          ? `✅ ንቁ (ቀን ${data.currentDay}/30 — ${data.daysLeft} ቀን ቀርቷል)`
+          : data.status === "expired"
+          ? "❌ ፓኬጅ አልቋል (Expired)"
+          : "⏳ ክፍያ በመጠባበቅ ላይ";
+
+      document.getElementById("memberInfo").innerHTML = `
+        <div><strong>ስም፡</strong> ${data.name || defaultName || "አባል"} (ID: ${data.id})</div>
+        <div><strong>ስልክ፡</strong> ${data.phone || "-"}</div>
+        <div><strong>የኢትዮጵያ ቀን፡</strong> ${data.ethiopianDate}</div>
+        <div style="margin-top:8px;"><span class="badge ${badgeClass}">${badgeText}</span></div>
+        ${data.endDate ? `<div class="muted" style="margin-top:6px;">የሚያበቃበት፡ ${data.endDate.slice(0, 10)}</div>` : ""}
+        ${data.motivationMessage ? `<div class="motivation">${data.motivationMessage}</div>` : ""}
+      `;
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function submitProof() {
+      const proofText = document.getElementById("proofText").value.trim();
+      const fileInput = document.getElementById("proofPhoto");
+      let photoBase64 = null;
+      if (fileInput.files && fileInput.files[0]) {
+        photoBase64 = await readFileAsBase64(fileInput.files[0]);
+      }
+      const res = await fetch("/api/proof", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, name: defaultName, proofText, photoBase64 })
+      });
+      const out = await res.json();
+      document.getElementById("proofStatus").textContent = out.ok
+        ? "✅ የክፍያ ማረጋገጫዎ ተልኳል። አድሚኑ ሲያጸድቅ ይጀምራል።"
+        : (out.error || "ስህተት ተፈጥሯል");
+      loadMember();
+    }
+
+    loadMember();
+  </script>
+</body>
+</html>
