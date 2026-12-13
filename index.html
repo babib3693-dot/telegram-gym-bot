@@ -3,215 +3,233 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>የጂም አባልነት — Mini App</title>
+  <title>የጂም አባልነት Mini App</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background: #0f172a;
       color: #f8fafc;
-      margin: 0;
       padding: 16px;
+      line-height: 1.5;
     }
+    .wrap { max-width: 780px; margin: 0 auto; display: grid; gap: 14px; }
     .card {
       background: #1e293b;
       border: 1px solid #334155;
       border-radius: 14px;
       padding: 16px;
-      margin-bottom: 14px;
+      display: grid;
+      gap: 10px;
     }
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-weight: 700;
-      font-size: 13px;
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pkg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .pkg {
+      background: #0b1120;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
     }
-    .active { background: #14532d; color: #86efac; }
-    .pending { background: #713f12; color: #fde047; }
-    .frozen { background: #1e3a8a; color: #93c5fd; }
-    .expired { background: #7f1d1d; color: #fca5a5; }
-    input, select, textarea, button {
-      width: 100%;
-      box-sizing: border-box;
-      margin-top: 8px;
-      padding: 10px 12px;
+    .pkg.best { border-color: #22c55e; }
+    input, button {
+      font-family: inherit;
+      font-size: 0.9rem;
       border-radius: 10px;
       border: 1px solid #475569;
-      font-size: 14px;
+      padding: 8px 12px;
+      background: #0b1120;
+      color: #f8fafc;
     }
-    input, select, textarea { background: #0f172a; color: #f8fafc; }
-    button {
-      background: #2563eb;
-      color: #fff;
-      border: none;
+    button { cursor: pointer; font-weight: 600; background: #22c55e; color: #052e16; border-color: #22c55e; }
+    button.secondary { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+    .muted { color: #94a3b8; font-size: 0.85rem; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
       font-weight: 700;
-      cursor: pointer;
+      background: #14532d;
+      color: #86efac;
     }
-    button:hover { background: #1d4ed8; }
-    button.green { background: #16a34a; }
-    .motivation {
-      background: #0f172a;
-      border-left: 4px solid #22c55e;
-      padding: 12px;
-      border-radius: 8px;
-      white-space: pre-line;
-      margin-top: 10px;
-      font-size: 14px;
-    }
-    .pay-box {
-      background: #0f172a;
-      border: 1px solid #334155;
-      padding: 10px 12px;
-      border-radius: 10px;
-      margin-bottom: 10px;
-      font-size: 13px;
-    }
-    .muted { color: #94a3b8; font-size: 13px; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2 style="margin:0 0 8px;">🏋️ የጂም አባልነት ሁኔታ</h2>
-    <div id="memberInfo" class="muted">በመጫን ላይ...</div>
-    <div id="checkinArea" style="margin-top:10px;"></div>
-  </div>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>🏋️ የጂም አባልነት Mini App</h2>
+        <a href="/admin.html" style="color:#93c5fd;font-size:0.85rem;text-decoration:none;">🛡️ Admin Panel</a>
+      </div>
+      <div id="profileBar" class="muted">ተጠቃሚ በመጫን ላይ...</div>
+      <div class="row">
+        <input id="phoneInput" type="text" placeholder="ስልክ ቁጥር (ለምሳሌ +251911223344)" style="max-width:260px;" />
+        <button class="secondary" onclick="shareContact()">📱 ኮንታክት አጋራ</button>
+      </div>
+      <div>
+        <div class="muted" style="margin-bottom:6px;">ጂም ይምረጡ:</div>
+        <div id="gymList" class="row"></div>
+      </div>
+    </div>
 
-  <div class="card">
-    <h3 style="margin:0 0 6px;">💳 የክፍያ መረጃና ማረጋገጫ ላክ</h3>
-    <div id="paymentInfoBox" class="pay-box muted">የክፍያ መረጃ በመጫን ላይ...</div>
-    <label class="muted">ፓኬጅ ይምረጡ፡-</label>
-    <select id="packageSelect">
-      <option value="1m">1 ወር (30 ቀን) — 1,500 ብር</option>
-      <option value="3m">3 ወር (90 ቀን) — 4,000 ብር</option>
-      <option value="6m">6 ወር (180 ቀን) — 7,500 ብር</option>
-    </select>
-    <input id="proofText" type="text" placeholder="ምሳሌ፡ Telebirr / CBE ደረሰኝ ቁጥር" />
-    <input id="proofPhoto" type="file" accept="image/*" />
-    <button id="sendProofBtn" onclick="submitProof()">📤 የክፍያ ማረጋገጫ ላክ</button>
-    <div id="proofStatus" class="muted" style="margin-top:8px;"></div>
+    <div id="pkgCard" class="card" style="display:none;">
+      <h3 id="pkgTitle">ፓኬጆች</h3>
+      <div id="pkgGrid" class="pkg-grid"></div>
+      <div id="paymentInfo" class="muted"></div>
+    </div>
+
+    <div id="receiptCard" class="card" style="display:none;">
+      <h3>🧾 የክፍያ ሪሲት መላኪያ</h3>
+      <input id="refInput" type="text" placeholder="የክፍያ ማጣቀሻ ቁጥር (ለምሳሌ CBE-998877)" />
+      <input id="receiptPhoto" type="file" accept="image/*" />
+      <button onclick="submitReceipt()">📤 ሪሲት ላክ</button>
+      <div id="statusText" class="muted"></div>
+    </div>
+
+    <div id="memberCard" class="card" style="display:none;">
+      <div class="row" style="justify-content:space-between;">
+        <strong>የአባልነት መረጃ</strong>
+        <span id="memberBadge" class="badge">ACTIVE</span>
+      </div>
+      <div id="memberDetails" class="muted"></div>
+      <div class="row">
+        <button onclick="doCheckin()">🏋️ Check-in (+1 Streak)</button>
+      </div>
+    </div>
   </div>
 
   <script>
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) tg.ready();
 
-    const tgUser = tg?.initDataUnsafe?.user;
-    const initData = tg?.initData || "";
-    const defaultName = tgUser ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") : "";
+    const tgUser = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {
+      id: 9001,
+      first_name: "ዳዊት በቀለ"
+    };
+    const telegramName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ").trim() || `User ${tgUser.id}`;
 
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"']/g, (c) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-      }[c]));
+    let gyms = [];
+    let currentGym = null;
+    let currentPkg = null;
+    let photoData = null;
+
+    document.getElementById("profileBar").textContent = `ስም: ${telegramName} | ID: ${tgUser.id}`;
+
+    document.getElementById("receiptPhoto").addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => { photoData = r.result; };
+      r.readAsDataURL(f);
+    });
+
+    async function loadGyms() {
+      const res = await fetch("/api/gyms");
+      const data = await res.json();
+      gyms = data.gyms || [];
+      const box = document.getElementById("gymList");
+      box.innerHTML = "";
+      gyms.forEach((g) => {
+        const b = document.createElement("button");
+        b.className = "secondary";
+        b.textContent = `${g.gymName} (${g.id})`;
+        b.onclick = () => selectGym(g.id);
+        box.appendChild(b);
+      });
+      refreshMemberStatus();
     }
 
-    async function loadMember() {
-      const res = await fetch("/api/member", { headers: { "x-init-data": initData } });
-      const data = await res.json();
-      if (data.error) {
-        document.getElementById("memberInfo").textContent = data.error;
-        return;
+    async function shareContact() {
+      const phone = document.getElementById("phoneInput").value.trim() || "+251911223344";
+      const res = await fetch("/api/onboarding/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ telegramId: tgUser.id, telegramName, phone })
+      });
+      const out = await res.json();
+      if (out.ok) {
+        document.getElementById("profileBar").textContent = `ስም: ${telegramName} | ስልክ: ${phone} | ID: ${tgUser.id}`;
       }
+    }
 
-      if (data.paymentInfo) {
-        document.getElementById("paymentInfoBox").innerHTML = `
-          <div><strong>${esc(data.paymentInfo.telebirr)}</strong></div>
-          <div style="margin-top:4px;"><strong>${esc(data.paymentInfo.cbe)}</strong></div>
+    function selectGym(gymId) {
+      currentGym = gyms.find((g) => Number(g.id) === Number(gymId));
+      currentPkg = null;
+      if (!currentGym) return;
+
+      document.getElementById("pkgCard").style.display = "grid";
+      document.getElementById("receiptCard").style.display = "none";
+      document.getElementById("pkgTitle").textContent = `${currentGym.gymName} — ፓኬጆች`;
+      document.getElementById("paymentInfo").textContent = `የክፍያ መረጃ: ${currentGym.paymentInfo}`;
+
+      const grid = document.getElementById("pkgGrid");
+      grid.innerHTML = "";
+      Object.values(currentGym.packages).filter((p) => p.enabled).forEach((p) => {
+        const perDay = (p.price / Math.max(1, p.days)).toFixed(1);
+        const div = document.createElement("div");
+        div.className = "pkg" + (p.bestValue ? " best" : "");
+        div.innerHTML = `
+          <strong>${p.label}</strong>
+          <div><strong>${p.price} ብር</strong> <span class="muted">(${perDay} ብር/ቀን)</span></div>
+          <button onclick="pickPackage('${p.key}')">ምረጥ</button>
         `;
-      }
+        grid.appendChild(div);
+      });
+    }
 
-      if (data.packages) {
-        const sel = document.getElementById("packageSelect");
-        sel.innerHTML = Object.values(data.packages)
-          .map((p) => `<option value="${esc(p.key)}">${esc(p.label)} — ${Number(p.price).toLocaleString()} ብር</option>`)
-          .join("");
-        if (data.packageKey) sel.value = data.packageKey;
-      }
+    async function pickPackage(pkgKey) {
+      if (!currentGym) return;
+      currentPkg = currentGym.packages[pkgKey];
+      await fetch("/api/onboarding/select-package", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ telegramId: tgUser.id, gymAdminId: currentGym.id, packageKey: pkgKey })
+      });
+      document.getElementById("receiptCard").style.display = "grid";
+      document.getElementById("statusText").textContent = `የተመረጠ: ${currentPkg.label} (${currentPkg.price} ብር)`;
+    }
 
-      const badgeClass =
-        data.status === "active" ? "active" :
-        data.status === "frozen" ? "frozen" :
-        data.status === "expired" ? "expired" : "pending";
+    async function submitReceipt() {
+      if (!currentGym || !currentPkg) return;
+      const refText = document.getElementById("refInput").value.trim();
+      const res = await fetch("/api/receipts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          telegramId: tgUser.id,
+          gymAdminId: currentGym.id,
+          packageKey: currentPkg.key,
+          refText,
+          photo: photoData,
+          submittedAmount: currentPkg.price
+        })
+      });
+      const out = await res.json();
+      document.getElementById("statusText").textContent = out.ok
+        ? `✅ ሪሲትዎ (#${out.proof.id}) ለ${currentGym.gymName} አድሚን ተልኳል።`
+        : `❌ ${out.error || "ስህተት"}`;
+    }
 
-      const badgeText =
-        data.status === "active"
-          ? `✅ ንቁ (ቀን ${data.currentDay}/${data.packageDays} — ${data.daysLeft} ቀን ቀርቷል)`
-          : data.status === "frozen"
-          ? `❄️ ፓኬጅ ቆሟል (${data.daysLeft} ቀን ቀርቷል)`
-          : data.status === "expired"
-          ? "❌ ፓኬጅ አልቋል (Expired)"
-          : "⏳ ክፍያ በመጠባበቅ ላይ";
-
-      const rejHtml = data.lastRejectionReason
-        ? `<div class="muted" style="color:#fca5a5;margin-top:6px;">❌ የመጨረሻ ውድቅ ምክንያት፡ ${esc(data.lastRejectionReason)}</div>`
-        : "";
-
-      document.getElementById("memberInfo").innerHTML = `
-        <div><strong>ስም፡</strong> ${esc(data.name || defaultName || "አባል")} (ID: ${data.id})</div>
-        <div><strong>ስልክ፡</strong> ${esc(data.phone || "-")}</div>
-        <div><strong>የኢትዮጵያ ቀን፡</strong> ${esc(data.ethiopianDate)}</div>
-        <div><strong>🔥 ተከታታይ ቀናት (Streak):</strong> ${Number(data.streakDays || 0)} ቀን</div>
-        <div style="margin-top:8px;"><span class="badge ${badgeClass}">${badgeText}</span></div>
-        ${data.endDate ? `<div class="muted" style="margin-top:6px;">የሚያበቃበት፡ ${esc(data.endDate.slice(0, 10))}</div>` : ""}
-        ${rejHtml}
-        ${data.motivationMessage ? `<div class="motivation">${esc(data.motivationMessage)}</div>` : ""}
-      `;
-
-      const checkinArea = document.getElementById("checkinArea");
-      if (data.status === "active") {
-        checkinArea.innerHTML = data.checkedInToday
-          ? `<div class="muted">✅ ዛሬ Check-in አድርገዋል (Streak: ${Number(data.streakDays || 0)} ቀን)</div>`
-          : `<button class="green" onclick="doCheckin()">🏋️ ዛሬ ጂም ገብቻለሁ (Check-in)</button>`;
-      } else {
-        checkinArea.innerHTML = "";
-      }
+    async function refreshMemberStatus() {
+      const res = await fetch(`/api/member/${tgUser.id}/status`);
+      const data = await res.json();
+      if (!data.member) return;
+      const m = data.member;
+      document.getElementById("memberCard").style.display = "grid";
+      document.getElementById("memberBadge").textContent = m.status.toUpperCase();
+      document.getElementById("memberDetails").textContent =
+        `ፓኬጅ: ${m.packageKey} (${m.amountPaid} ብር) | የቀሩ ቀናት: ${m.remainingDays ?? m.frozenRemainingDays ?? 0} | Streak: ${m.streak || 0} | ${m.startEtDate} - ${m.endEtDate}`;
     }
 
     async function doCheckin() {
-      const res = await fetch("/api/checkin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-init-data": initData }
-      });
-      const out = await res.json();
-      if (!out.ok) {
-        alert(out.error || "Check-in አልተሳካም");
-        return;
-      }
-      alert(out.alreadyCheckedIn ? `ዛሬ Check-in ተደርጓል (Streak: ${out.streakDays})` : `🔥 Check-in ተመዝግቧል! Streak: ${out.streakDays} ቀን`);
-      loadMember();
+      await fetch(`/api/member/${tgUser.id}/checkin`, { method: "POST" });
+      refreshMemberStatus();
     }
 
-    function readFileAsBase64(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
-
-    async function submitProof() {
-      const packageKey = document.getElementById("packageSelect").value;
-      const proofText = document.getElementById("proofText").value.trim();
-      const fileInput = document.getElementById("proofPhoto");
-      let photoBase64 = null;
-      if (fileInput.files && fileInput.files[0]) {
-        photoBase64 = await readFileAsBase64(fileInput.files[0]);
-      }
-      const res = await fetch("/api/proof", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-init-data": initData },
-        body: JSON.stringify({ name: defaultName, packageKey, proofText, photoBase64 })
-      });
-      const out = await res.json();
-      document.getElementById("proofStatus").textContent = out.ok
-        ? "✅ የክፍያ ማረጋገጫዎ ተልኳል። አድሚኑ ሲያጸድቅ ይጀምራል።"
-        : (out.error || "ስህተት ተፈጥሯል");
-      loadMember();
-    }
-
-    loadMember();
+    loadGyms();
   </script>
 </body>
 </html>

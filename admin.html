@@ -3,299 +3,266 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>የጂም አድሚን ዳሽቦርድ</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <title>የጂም አድሚን እና ዋና አድሚን ዳሽቦርድ</title>
   <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background: #0f172a;
       color: #f8fafc;
-      margin: 0;
       padding: 16px;
+      line-height: 1.5;
     }
+    .wrap { max-width: 1050px; margin: 0 auto; display: grid; gap: 14px; }
     .card {
       background: #1e293b;
       border: 1px solid #334155;
       border-radius: 14px;
       padding: 16px;
-      margin-bottom: 14px;
+      display: grid;
+      gap: 10px;
     }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 10px; }
-    .stat-box { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px; }
-    .stat-num { font-size: 18px; font-weight: 800; color: #38bdf8; }
-    input, select, textarea, button {
-      padding: 9px 12px;
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .item {
+      background: #0b1120;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+    }
+    input, select, button {
+      font-family: inherit;
+      font-size: 0.9rem;
       border-radius: 10px;
       border: 1px solid #475569;
-      font-size: 14px;
+      padding: 8px 12px;
+      background: #0b1120;
+      color: #f8fafc;
     }
-    input, select, textarea { background: #0f172a; color: #f8fafc; }
-    button {
-      background: #2563eb;
-      color: #fff;
-      border: none;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    button.green { background: #16a34a; }
-    button.red { background: #dc2626; }
-    button.amber { background: #d97706; }
-    .item {
-      border-top: 1px solid #334155;
-      padding: 10px 0;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .muted { color: #94a3b8; font-size: 13px; }
-    img.proof-img {
-      max-width: 120px;
-      border-radius: 8px;
-      margin-top: 6px;
-      display: block;
-    }
+    button { cursor: pointer; font-weight: 600; background: #22c55e; color: #052e16; border-color: #22c55e; }
+    button.secondary { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+    button.warn { background: #f59e0b; color: #111827; border-color: #f59e0b; }
+    button.danger { background: #ef4444; color: #fff; border-color: #ef4444; }
+    .muted { color: #94a3b8; font-size: 0.85rem; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2 style="margin:0 0 8px;">🛡️ የጂም አድሚን ዳሽቦርድ</h2>
-    <div class="row">
-      <label class="muted">Admin ID:</label>
-      <input id="adminIdInput" type="number" value="8679907355" readonly style="width:150px;" />
-      <button onclick="loadOverview()">🔄 አድስ</button>
-      <button class="green" onclick="exportCsv()">📥 Excel (.csv) አውርድ</button>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>🛡️ የጂም አድሚን እና ዋና አድሚን ዳሽቦርድ</h2>
+        <a href="/" style="color:#93c5fd;font-size:0.85rem;text-decoration:none;">🏋️ Member Mini App</a>
+      </div>
+      <div class="row">
+        <label class="muted">ንቁ የጂም አድሚን ID:</label>
+        <select id="adminSelect" onchange="loadDashboard()">
+          <option value="2002">ደጋቢ ጂም (2002)</option>
+          <option value="2003">አበበ ጂም (2003)</option>
+        </select>
+        <button class="secondary" onclick="loadDashboard()">🔄 አድስ</button>
+      </div>
     </div>
-    <div class="stats" id="reportStats">
-      <div class="stat-box"><div class="muted">የወር ገቢ</div><div class="stat-num" id="repMonthly">0 ብር</div></div>
-      <div class="stat-box"><div class="muted">ንቁ አባላት</div><div class="stat-num" id="repActive">0</div></div>
-      <div class="stat-box"><div class="muted">ሊያልቁ የተቃረቡ</div><div class="stat-num" id="repExpiring">0</div></div>
-      <div class="stat-box"><div class="muted">ጠቅላላ አባላት</div><div class="stat-num" id="repTotal">0</div></div>
-    </div>
-  </div>
 
-  <div class="card">
-    <h3 style="margin:0 0 8px;">📢 ለሁሉም አባላት መልዕክት ላክ (Broadcast)</h3>
-    <div class="row">
-      <input id="broadcastInput" type="text" placeholder='ምሳሌ፡ "ነገ ጂም ዝግ ነው"' style="flex:1;min-width:200px;" />
-      <button class="amber" onclick="sendBroadcast()">📤 ላክ</button>
-    </div>
-    <div id="broadcastStatus" class="muted" style="margin-top:6px;"></div>
-  </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>📦 የፓኬጅ ዋጋ (1m / 3m / 6m / 9m) እና ክፍያ መረጃ</h3>
+        <div id="pkgBox" class="grid-2"></div>
+        <div class="row">
+          <input id="paymentInput" type="text" placeholder="የክፍያ መረጃ..." />
+          <button class="secondary" onclick="savePayment()">💾 አስቀምጥ</button>
+        </div>
+      </div>
 
-  <div class="card" id="subAdminSection">
-    <h3 style="margin:0 0 8px;">👥 ተጨማሪ አድሚኖች (<span id="subCount">0/10</span>)</h3>
-    <div class="row">
-      <input id="newAdminIdInput" type="number" placeholder="አዲስ አድሚን Telegram ID" style="width:210px;" />
-      <button class="green" onclick="addSubAdmin()">➕ አድሚን መድብ</button>
+      <div class="card">
+        <h3>🧾 የሚጠበቁ ሪሲቶች</h3>
+        <div id="proofsBox"></div>
+      </div>
     </div>
-    <div id="adminsList" style="margin-top:10px;"></div>
-  </div>
 
-  <div class="card">
-    <h3 style="margin:0 0 8px;">💳 የሚጠበቁ የክፍያ ማረጋገጫዎች</h3>
-    <div id="pendingList" class="muted">በመጫን ላይ...</div>
-  </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>👥 አባላት (Freeze / Unfreeze)</h3>
+        <div id="membersBox"></div>
+      </div>
 
-  <div class="card">
-    <h3 style="margin:0 0 8px;">📋 የጂም አባላት</h3>
-    <div class="row" style="margin-bottom:8px;">
-      <input id="searchInput" type="text" placeholder="በስም፣ በስልክ ወይም በID ፈልግ..." oninput="loadOverview()" />
-      <select id="statusFilter" onchange="loadOverview()">
-        <option value="all">ሁሉም</option>
-        <option value="active">ንቁ (Active)</option>
-        <option value="frozen">የቆመ (Frozen)</option>
-        <option value="pending">በመጠባበቅ ላይ</option>
-        <option value="expired">ያለቀባቸው (Expired)</option>
-      </select>
+      <div class="card">
+        <h3>📢 ብሮድካስት እና ዋና አድሚን (8679907355)</h3>
+        <div class="row">
+          <input id="broadcastText" type="text" placeholder="ለዚህ ጂም አባላት ብቻ የሚላክ መልዕክት..." />
+          <button onclick="sendBroadcast()">ላክ</button>
+        </div>
+        <div id="broadcastsBox" class="muted"></div>
+        <hr style="border-color:#334155;" />
+        <strong>👑 ዋና አድሚን (8679907355) — አዲስ የጂም አድሚን ጨምር</strong>
+        <div class="row">
+          <input id="newAdminId" type="number" placeholder="Admin ID (ለምሳሌ 2004)" style="max-width:170px;" />
+          <input id="newGymName" type="text" placeholder="የጂም ስም" style="max-width:200px;" />
+          <button class="secondary" onclick="addGymAdmin()">+ ጨምር</button>
+        </div>
+        <div id="superSummary" class="muted"></div>
+      </div>
     </div>
-    <div id="usersList" class="muted">በመጫን ላይ...</div>
   </div>
 
   <script>
-    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-    if (tg) tg.ready();
-
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"']/g, (c) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-      }[c]));
+    function currentAdminId() {
+      return Number(document.getElementById("adminSelect").value || 2002);
     }
 
-    const H = { "Content-Type": "application/json", "x-init-data": tg?.initData || "" };
-    const tgId = tg?.initDataUnsafe?.user?.id;
-    if (tgId) document.getElementById("adminIdInput").value = tgId;
-
-    async function loadOverview() {
-      const search = encodeURIComponent(document.getElementById("searchInput").value || "");
-      const status = encodeURIComponent(document.getElementById("statusFilter").value || "all");
-      const res = await fetch(`/api/admin/overview?search=${search}&status=${status}`, { headers: H });
+    async function loadDashboard() {
+      const adminId = currentAdminId();
+      const res = await fetch(`/api/gym-admin/${adminId}/dashboard`);
       const data = await res.json();
-      if (data.error) {
-        document.getElementById("pendingList").textContent = data.error;
-        return;
-      }
+      if (!data.ok) return;
 
-      if (data.report) {
-        document.getElementById("repMonthly").textContent = `${Number(data.report.monthlyRevenue || 0).toLocaleString()} ብር`;
-        document.getElementById("repActive").textContent = data.report.activeCount ?? 0;
-        document.getElementById("repExpiring").textContent = data.report.expiringSoonCount ?? 0;
-        document.getElementById("repTotal").textContent = data.report.totalMembers ?? 0;
-      }
+      document.getElementById("paymentInput").value = data.admin.paymentInfo || "";
 
-      document.getElementById("subCount").textContent = `${data.subAdminCount}/${data.maxSubAdmins}`;
-
-      const adminsHtml = (data.admins || []).map((a) => `
-        <div class="item">
-          <div><strong>ID ${a.id}</strong> <span class="muted">(${a.role === "super" ? "ዋና አድሚን" : "ንዑስ አድሚን"})</span></div>
-          ${a.role === "sub" ? `<button class="red" onclick="removeSubAdmin(${a.id})">🗑️ አንሳ</button>` : ""}
-        </div>
-      `).join("");
-      document.getElementById("adminsList").innerHTML = adminsHtml || `<div class="muted">ምንም አድሚን የለም</div>`;
-
-      const pendingHtml = (data.pendingProofs || []).map((p) => `
-        <div class="item">
-          <div>
-            <div><strong>${esc(p.name)}</strong> (ID: ${p.user_id}) — <span class="muted">ፓኬጅ: ${esc(p.package_key || "1m")}</span></div>
-            <div class="muted">${esc(p.proof_text || "")}</div>
-            ${p.photo_path ? `<img class="proof-img" src="${p.photo_path}" alt="Proof" />` : ""}
-          </div>
-          <div class="row">
-            <select id="pkg_${p.user_id}">
-              <option value="1m" ${(p.package_key || "1m") === "1m" ? "selected" : ""}>1 ወር (30 ቀን)</option>
-              <option value="3m" ${p.package_key === "3m" ? "selected" : ""}>3 ወር (90 ቀን)</option>
-              <option value="6m" ${p.package_key === "6m" ? "selected" : ""}>6 ወር (180 ቀን)</option>
-            </select>
-            <button class="green" onclick="startUser(${p.user_id})">✅ አጽድቅ</button>
-            <button class="red" onclick="rejectUser(${p.user_id})">❌ ውድቅ</button>
-          </div>
-        </div>
-      `).join("");
-      document.getElementById("pendingList").innerHTML = pendingHtml || `<div class="muted">የሚጠበቅ ክፍያ የለም</div>`;
-
-      const usersHtml = (data.users || []).map((u) => {
-        const actionBtn =
-          u.status === "frozen"
-            ? `<button class="green" onclick="unfreezeUser(${u.id})">▶️ ቀጥል (Unfreeze)</button>`
-            : u.status === "active"
-            ? `<button class="amber" onclick="freezeUser(${u.id})">❄️ አቁም (Freeze)</button>`
-            : `<button class="green" onclick="startUser(${u.id})">✅ Start (30 ቀን)</button>`;
-
-        return `
-          <div class="item">
-            <div>
-              <div><strong>${esc(u.name)}</strong> (ID: ${u.id}) — <span class="muted">${esc(u.phone || "-")}</span></div>
-              <div class="muted">ሁኔታ: ${esc(u.status)} | የቀሩ ቀናት: ${u.daysLeft} | Streak: ${u.streakDays || 0} ቀን | Check-in: ${esc(u.lastCheckinDate || "-")}</div>
-            </div>
-            <div class="row">${actionBtn}</div>
-          </div>
+      const pkgBox = document.getElementById("pkgBox");
+      pkgBox.innerHTML = "";
+      Object.values(data.admin.packages).forEach((p) => {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.innerHTML = `
+          <strong>${p.label} (${p.key})</strong>
+          <input id="price_${p.key}" type="number" value="${p.price}" />
+          <button onclick="updatePkg('${p.key}')">ዋጋ አስቀምጥ</button>
         `;
-      }).join("");
-      document.getElementById("usersList").innerHTML = usersHtml || `<div class="muted">ምንም አባል አልተገኘም</div>`;
+        pkgBox.appendChild(div);
+      });
+
+      const proofsBox = document.getElementById("proofsBox");
+      proofsBox.innerHTML = "";
+      if (!data.pendingProofs.length) {
+        proofsBox.innerHTML = `<div class="muted">በመጠባበቅ ላይ ያለ ሪሲት የለም።</div>`;
+      } else {
+        data.pendingProofs.forEach((pr) => {
+          const div = document.createElement("div");
+          div.className = "item";
+          div.innerHTML = `
+            <strong>${pr.userName} (${pr.phone})</strong>
+            <div class="muted">${pr.packageLabel} • ${pr.expectedPrice} ብር • ${pr.refText}</div>
+            ${pr.photo ? `<img src="${pr.photo}" style="max-width:180px;border-radius:8px;" />` : ""}
+            <input id="reason_${pr.id}" type="text" placeholder="ውድቅ ሲደረግ ምክንያት..." />
+            <div class="row">
+              <button onclick="decideReceipt(${pr.id}, 'approve')">✅ አጽድቅ</button>
+              <button class="danger" onclick="decideReceipt(${pr.id}, 'reject')">❌ ውድቅ</button>
+            </div>
+          `;
+          proofsBox.appendChild(div);
+        });
+      }
+
+      const membersBox = document.getElementById("membersBox");
+      membersBox.innerHTML = "";
+      if (!data.members.length) {
+        membersBox.innerHTML = `<div class="muted">የተመዘገበ አባል የለም።</div>`;
+      } else {
+        data.members.forEach((m) => {
+          const div = document.createElement("div");
+          div.className = "item";
+          div.innerHTML = `
+            <strong>${m.name} (${m.phone}) — [${m.status.toUpperCase()}]</strong>
+            <div class="muted">ቀናት: ${m.remainingDays ?? m.frozenRemainingDays ?? 0} | Streak: ${m.streak || 0} | ${m.startEtDate} - ${m.endEtDate}</div>
+            <button class="warn" onclick="toggleFreeze(${m.id})">${m.status === "frozen" ? "▶️ አስቀጥል" : "❄️ አግድ"}</button>
+          `;
+          membersBox.appendChild(div);
+        });
+      }
+
+      document.getElementById("broadcastsBox").innerHTML = (data.broadcasts || [])
+        .map((b) => `<div>[${b.etDate}] ${b.text}</div>`)
+        .join("");
+
+      loadSuperAdminOverview();
     }
 
-    async function startUser(targetUserId) {
-      const sel = document.getElementById(`pkg_${targetUserId}`);
-      const packageKey = sel ? sel.value : "1m";
-      const res = await fetch("/api/admin/start-user", {
-        method: "POST",
-        headers: H,
-        body: JSON.stringify({ targetUserId, packageKey })
+    async function updatePkg(pkgKey) {
+      const price = Number(document.getElementById(`price_${pkgKey}`).value);
+      await fetch(`/api/gym-admin/${currentAdminId()}/packages/${pkgKey}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ price })
       });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      loadOverview();
+      loadDashboard();
     }
 
-    async function rejectUser(targetUserId) {
-      const reason = prompt("ውድቅ የተደረገበትን ምክንያት ያስገቡ፡-", "የክፍያ ማረጋገጫው በትክክል አልታየም");
-      if (reason === null) return;
-      const res = await fetch("/api/admin/reject-user", {
-        method: "POST",
-        headers: H,
-        body: JSON.stringify({ targetUserId, reason })
+    async function savePayment() {
+      const paymentInfo = document.getElementById("paymentInput").value;
+      await fetch(`/api/gym-admin/${currentAdminId()}/payment-info`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentInfo })
       });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      loadOverview();
+      loadDashboard();
     }
 
-    async function freezeUser(targetUserId) {
-      const res = await fetch("/api/admin/freeze-user", {
+    async function decideReceipt(proofId, action) {
+      const reason = document.getElementById(`reason_${proofId}`)?.value || "";
+      await fetch(`/api/gym-admin/${currentAdminId()}/receipts/${proofId}/decision`, {
         method: "POST",
-        headers: H,
-        body: JSON.stringify({ targetUserId })
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, reason })
       });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      loadOverview();
+      loadDashboard();
     }
 
-    async function unfreezeUser(targetUserId) {
-      const res = await fetch("/api/admin/unfreeze-user", {
-        method: "POST",
-        headers: H,
-        body: JSON.stringify({ targetUserId })
+    async function toggleFreeze(memberId) {
+      await fetch(`/api/gym-admin/${currentAdminId()}/members/${memberId}/freeze`, {
+        method: "POST"
       });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      loadOverview();
+      loadDashboard();
     }
 
     async function sendBroadcast() {
-      const message = document.getElementById("broadcastInput").value.trim();
-      if (!message) return alert("መልዕክት ያስገቡ");
-      const res = await fetch("/api/admin/broadcast", {
+      const text = document.getElementById("broadcastText").value.trim();
+      if (!text) return;
+      await fetch(`/api/gym-admin/${currentAdminId()}/broadcast`, {
         method: "POST",
-        headers: H,
-        body: JSON.stringify({ message })
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      document.getElementById("broadcastText").value = "";
+      loadDashboard();
+    }
+
+    async function loadSuperAdminOverview() {
+      const res = await fetch("/api/super-admin/overview", {
+        headers: { "x-telegram-id": "8679907355" }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById("superSummary").innerHTML = (data.summary || [])
+        .map((s) => `<div>• ${s.gymName} (${s.id}): አባላት ${s.membersCount} | ሪሲት ${s.pendingCount} | ${s.revenue} ብር</div>`)
+        .join("");
+    }
+
+    async function addGymAdmin() {
+      const adminId = Number(document.getElementById("newAdminId").value);
+      const gymName = document.getElementById("newGymName").value.trim();
+      if (!adminId) return;
+      const res = await fetch("/api/super-admin/gym-admins", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-telegram-id": "8679907355"
+        },
+        body: JSON.stringify({ adminId, gymName })
       });
       const out = await res.json();
-      document.getElementById("broadcastStatus").textContent = out.ok
-        ? `✅ ለ${out.sent}/${out.total} አባላት ተልኳል።`
-        : (out.error || "ስህተት");
-      if (out.ok) document.getElementById("broadcastInput").value = "";
+      if (out.ok) {
+        const sel = document.getElementById("adminSelect");
+        const opt = document.createElement("option");
+        opt.value = String(adminId);
+        opt.textContent = `${out.admin.gymName} (${adminId})`;
+        sel.appendChild(opt);
+        sel.value = String(adminId);
+        loadDashboard();
+      }
     }
 
-    async function exportCsv() {
-      const res = await fetch("/api/admin/export-csv", { headers: { "x-init-data": tg?.initData || "" } });
-      if (!res.ok) return alert("CSV ማውረድ አልተሳካም");
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "gym_members.csv";
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-
-    async function addSubAdmin() {
-      const newAdminId = Number(document.getElementById("newAdminIdInput").value);
-      const res = await fetch("/api/admin/add-subadmin", {
-        method: "POST",
-        headers: H,
-        body: JSON.stringify({ newAdminId })
-      });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      document.getElementById("newAdminIdInput").value = "";
-      loadOverview();
-    }
-
-    async function removeSubAdmin(targetAdminId) {
-      const res = await fetch("/api/admin/remove-subadmin", {
-        method: "POST",
-        headers: H,
-        body: JSON.stringify({ targetAdminId })
-      });
-      const out = await res.json();
-      if (!out.ok) alert(out.error || "ስህተት");
-      loadOverview();
-    }
-
-    loadOverview();
+    loadDashboard();
   </script>
 </body>
 </html>
