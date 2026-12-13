@@ -29,8 +29,9 @@
     }
     .active { background: #14532d; color: #86efac; }
     .pending { background: #713f12; color: #fde047; }
+    .frozen { background: #1e3a8a; color: #93c5fd; }
     .expired { background: #7f1d1d; color: #fca5a5; }
-    input, textarea, button {
+    input, select, textarea, button {
       width: 100%;
       box-sizing: border-box;
       margin-top: 8px;
@@ -39,7 +40,7 @@
       border: 1px solid #475569;
       font-size: 14px;
     }
-    input, textarea { background: #0f172a; color: #f8fafc; }
+    input, select, textarea { background: #0f172a; color: #f8fafc; }
     button {
       background: #2563eb;
       color: #fff;
@@ -48,6 +49,7 @@
       cursor: pointer;
     }
     button:hover { background: #1d4ed8; }
+    button.green { background: #16a34a; }
     .motivation {
       background: #0f172a;
       border-left: 4px solid #22c55e;
@@ -57,6 +59,14 @@
       margin-top: 10px;
       font-size: 14px;
     }
+    .pay-box {
+      background: #0f172a;
+      border: 1px solid #334155;
+      padding: 10px 12px;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      font-size: 13px;
+    }
     .muted { color: #94a3b8; font-size: 13px; }
   </style>
 </head>
@@ -64,11 +74,18 @@
   <div class="card">
     <h2 style="margin:0 0 8px;">🏋️ የጂም አባልነት ሁኔታ</h2>
     <div id="memberInfo" class="muted">በመጫን ላይ...</div>
+    <div id="checkinArea" style="margin-top:10px;"></div>
   </div>
 
   <div class="card">
-    <h3 style="margin:0 0 6px;">💳 የክፍያ ማረጋገጫ ላክ</h3>
-    <div class="muted">ክፍያ ከፈጸሙ በኋላ ደረሰኝ/ፎቶ ወይም ማጣቀሻ ቁጥር ይላኩ።</div>
+    <h3 style="margin:0 0 6px;">💳 የክፍያ መረጃና ማረጋገጫ ላክ</h3>
+    <div id="paymentInfoBox" class="pay-box muted">የክፍያ መረጃ በመጫን ላይ...</div>
+    <label class="muted">ፓኬጅ ይምረጡ፡-</label>
+    <select id="packageSelect">
+      <option value="1m">1 ወር (30 ቀን) — 1,500 ብር</option>
+      <option value="3m">3 ወር (90 ቀን) — 4,000 ብር</option>
+      <option value="6m">6 ወር (180 ቀን) — 7,500 ብር</option>
+    </select>
     <input id="proofText" type="text" placeholder="ምሳሌ፡ Telebirr / CBE ደረሰኝ ቁጥር" />
     <input id="proofPhoto" type="file" accept="image/*" />
     <button id="sendProofBtn" onclick="submitProof()">📤 የክፍያ ማረጋገጫ ላክ</button>
@@ -79,32 +96,90 @@
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) tg.ready();
 
-    const urlParams = new URLSearchParams(window.location.search);
     const tgUser = tg?.initDataUnsafe?.user;
     const initData = tg?.initData || "";
     const defaultName = tgUser ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") : "";
 
-    function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
     async function loadMember() {
       const res = await fetch("/api/member", { headers: { "x-init-data": initData } });
       const data = await res.json();
-      if (data.error) { document.getElementById("memberInfo").textContent = data.error; return; }
-      const badgeClass = data.status === "active" ? "active" : data.status === "expired" ? "expired" : "pending";
+      if (data.error) {
+        document.getElementById("memberInfo").textContent = data.error;
+        return;
+      }
+
+      if (data.paymentInfo) {
+        document.getElementById("paymentInfoBox").innerHTML = `
+          <div><strong>${esc(data.paymentInfo.telebirr)}</strong></div>
+          <div style="margin-top:4px;"><strong>${esc(data.paymentInfo.cbe)}</strong></div>
+        `;
+      }
+
+      if (data.packages) {
+        const sel = document.getElementById("packageSelect");
+        sel.innerHTML = Object.values(data.packages)
+          .map((p) => `<option value="${esc(p.key)}">${esc(p.label)} — ${Number(p.price).toLocaleString()} ብር</option>`)
+          .join("");
+        if (data.packageKey) sel.value = data.packageKey;
+      }
+
+      const badgeClass =
+        data.status === "active" ? "active" :
+        data.status === "frozen" ? "frozen" :
+        data.status === "expired" ? "expired" : "pending";
+
       const badgeText =
         data.status === "active"
-          ? `✅ ንቁ (ቀን ${data.currentDay}/30 — ${data.daysLeft} ቀን ቀርቷል)`
+          ? `✅ ንቁ (ቀን ${data.currentDay}/${data.packageDays} — ${data.daysLeft} ቀን ቀርቷል)`
+          : data.status === "frozen"
+          ? `❄️ ፓኬጅ ቆሟል (${data.daysLeft} ቀን ቀርቷል)`
           : data.status === "expired"
           ? "❌ ፓኬጅ አልቋል (Expired)"
           : "⏳ ክፍያ በመጠባበቅ ላይ";
 
+      const rejHtml = data.lastRejectionReason
+        ? `<div class="muted" style="color:#fca5a5;margin-top:6px;">❌ የመጨረሻ ውድቅ ምክንያት፡ ${esc(data.lastRejectionReason)}</div>`
+        : "";
+
       document.getElementById("memberInfo").innerHTML = `
         <div><strong>ስም፡</strong> ${esc(data.name || defaultName || "አባል")} (ID: ${data.id})</div>
         <div><strong>ስልክ፡</strong> ${esc(data.phone || "-")}</div>
-        <div><strong>የኢትዮጵያ ቀን፡</strong> ${data.ethiopianDate}</div>
+        <div><strong>የኢትዮጵያ ቀን፡</strong> ${esc(data.ethiopianDate)}</div>
+        <div><strong>🔥 ተከታታይ ቀናት (Streak):</strong> ${Number(data.streakDays || 0)} ቀን</div>
         <div style="margin-top:8px;"><span class="badge ${badgeClass}">${badgeText}</span></div>
-        ${data.endDate ? `<div class="muted" style="margin-top:6px;">የሚያበቃበት፡ ${data.endDate.slice(0, 10)}</div>` : ""}
-        ${data.motivationMessage ? `<div class="motivation">${data.motivationMessage}</div>` : ""}
+        ${data.endDate ? `<div class="muted" style="margin-top:6px;">የሚያበቃበት፡ ${esc(data.endDate.slice(0, 10))}</div>` : ""}
+        ${rejHtml}
+        ${data.motivationMessage ? `<div class="motivation">${esc(data.motivationMessage)}</div>` : ""}
       `;
+
+      const checkinArea = document.getElementById("checkinArea");
+      if (data.status === "active") {
+        checkinArea.innerHTML = data.checkedInToday
+          ? `<div class="muted">✅ ዛሬ Check-in አድርገዋል (Streak: ${Number(data.streakDays || 0)} ቀን)</div>`
+          : `<button class="green" onclick="doCheckin()">🏋️ ዛሬ ጂም ገብቻለሁ (Check-in)</button>`;
+      } else {
+        checkinArea.innerHTML = "";
+      }
+    }
+
+    async function doCheckin() {
+      const res = await fetch("/api/checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-init-data": initData }
+      });
+      const out = await res.json();
+      if (!out.ok) {
+        alert(out.error || "Check-in አልተሳካም");
+        return;
+      }
+      alert(out.alreadyCheckedIn ? `ዛሬ Check-in ተደርጓል (Streak: ${out.streakDays})` : `🔥 Check-in ተመዝግቧል! Streak: ${out.streakDays} ቀን`);
+      loadMember();
     }
 
     function readFileAsBase64(file) {
@@ -117,6 +192,7 @@
     }
 
     async function submitProof() {
+      const packageKey = document.getElementById("packageSelect").value;
       const proofText = document.getElementById("proofText").value.trim();
       const fileInput = document.getElementById("proofPhoto");
       let photoBase64 = null;
@@ -126,7 +202,7 @@
       const res = await fetch("/api/proof", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-init-data": initData },
-        body: JSON.stringify({ name: defaultName, proofText, photoBase64 })
+        body: JSON.stringify({ name: defaultName, packageKey, proofText, photoBase64 })
       });
       const out = await res.json();
       document.getElementById("proofStatus").textContent = out.ok

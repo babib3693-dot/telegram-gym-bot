@@ -21,13 +21,16 @@
       margin-bottom: 14px;
     }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, select, button {
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 10px; }
+    .stat-box { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px; }
+    .stat-num { font-size: 18px; font-weight: 800; color: #38bdf8; }
+    input, select, textarea, button {
       padding: 9px 12px;
       border-radius: 10px;
       border: 1px solid #475569;
       font-size: 14px;
     }
-    input, select { background: #0f172a; color: #f8fafc; }
+    input, select, textarea { background: #0f172a; color: #f8fafc; }
     button {
       background: #2563eb;
       color: #fff;
@@ -37,6 +40,7 @@
     }
     button.green { background: #16a34a; }
     button.red { background: #dc2626; }
+    button.amber { background: #d97706; }
     .item {
       border-top: 1px solid #334155;
       padding: 10px 0;
@@ -57,12 +61,28 @@
 </head>
 <body>
   <div class="card">
-    <h2 style="margin:0 0 6px;">🛡️ የጂም አድሚን ዳሽቦርድ</h2>
+    <h2 style="margin:0 0 8px;">🛡️ የጂም አድሚን ዳሽቦርድ</h2>
     <div class="row">
       <label class="muted">Admin ID:</label>
-      <input id="adminIdInput" type="number" value="8679907355" readonly style="width:160px;" />
+      <input id="adminIdInput" type="number" value="8679907355" readonly style="width:150px;" />
       <button onclick="loadOverview()">🔄 አድስ</button>
+      <button class="green" onclick="exportCsv()">📥 Excel (.csv) አውርድ</button>
     </div>
+    <div class="stats" id="reportStats">
+      <div class="stat-box"><div class="muted">የወር ገቢ</div><div class="stat-num" id="repMonthly">0 ብር</div></div>
+      <div class="stat-box"><div class="muted">ንቁ አባላት</div><div class="stat-num" id="repActive">0</div></div>
+      <div class="stat-box"><div class="muted">ሊያልቁ የተቃረቡ</div><div class="stat-num" id="repExpiring">0</div></div>
+      <div class="stat-box"><div class="muted">ጠቅላላ አባላት</div><div class="stat-num" id="repTotal">0</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px;">📢 ለሁሉም አባላት መልዕክት ላክ (Broadcast)</h3>
+    <div class="row">
+      <input id="broadcastInput" type="text" placeholder='ምሳሌ፡ "ነገ ጂም ዝግ ነው"' style="flex:1;min-width:200px;" />
+      <button class="amber" onclick="sendBroadcast()">📤 ላክ</button>
+    </div>
+    <div id="broadcastStatus" class="muted" style="margin-top:6px;"></div>
   </div>
 
   <div class="card" id="subAdminSection">
@@ -86,6 +106,7 @@
       <select id="statusFilter" onchange="loadOverview()">
         <option value="all">ሁሉም</option>
         <option value="active">ንቁ (Active)</option>
+        <option value="frozen">የቆመ (Frozen)</option>
         <option value="pending">በመጠባበቅ ላይ</option>
         <option value="expired">ያለቀባቸው (Expired)</option>
       </select>
@@ -97,21 +118,32 @@
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) tg.ready();
 
-    function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
     const H = { "Content-Type": "application/json", "x-init-data": tg?.initData || "" };
     const tgId = tg?.initDataUnsafe?.user?.id;
     if (tgId) document.getElementById("adminIdInput").value = tgId;
-
-    function getAdminId() {
-      return Number(document.getElementById("adminIdInput").value || 8679907355);
-    }
 
     async function loadOverview() {
       const search = encodeURIComponent(document.getElementById("searchInput").value || "");
       const status = encodeURIComponent(document.getElementById("statusFilter").value || "all");
       const res = await fetch(`/api/admin/overview?search=${search}&status=${status}`, { headers: H });
       const data = await res.json();
-      if (data.error) { document.getElementById("pendingList").textContent = data.error; return; }
+      if (data.error) {
+        document.getElementById("pendingList").textContent = data.error;
+        return;
+      }
+
+      if (data.report) {
+        document.getElementById("repMonthly").textContent = `${Number(data.report.monthlyRevenue || 0).toLocaleString()} ብር`;
+        document.getElementById("repActive").textContent = data.report.activeCount ?? 0;
+        document.getElementById("repExpiring").textContent = data.report.expiringSoonCount ?? 0;
+        document.getElementById("repTotal").textContent = data.report.totalMembers ?? 0;
+      }
 
       document.getElementById("subCount").textContent = `${data.subAdminCount}/${data.maxSubAdmins}`;
 
@@ -126,29 +158,72 @@
       const pendingHtml = (data.pendingProofs || []).map((p) => `
         <div class="item">
           <div>
-            <div><strong>${esc(p.name)}</strong> (ID: ${p.user_id})</div>
+            <div><strong>${esc(p.name)}</strong> (ID: ${p.user_id}) — <span class="muted">ፓኬጅ: ${esc(p.package_key || "1m")}</span></div>
             <div class="muted">${esc(p.proof_text || "")}</div>
             ${p.photo_path ? `<img class="proof-img" src="${p.photo_path}" alt="Proof" />` : ""}
           </div>
-          <button class="green" onclick="startUser(${p.user_id})">✅ Start (30 ቀን)</button>
+          <div class="row">
+            <select id="pkg_${p.user_id}">
+              <option value="1m" ${(p.package_key || "1m") === "1m" ? "selected" : ""}>1 ወር (30 ቀን)</option>
+              <option value="3m" ${p.package_key === "3m" ? "selected" : ""}>3 ወር (90 ቀን)</option>
+              <option value="6m" ${p.package_key === "6m" ? "selected" : ""}>6 ወር (180 ቀን)</option>
+            </select>
+            <button class="green" onclick="startUser(${p.user_id})">✅ አጽድቅ</button>
+            <button class="red" onclick="rejectUser(${p.user_id})">❌ ውድቅ</button>
+          </div>
         </div>
       `).join("");
       document.getElementById("pendingList").innerHTML = pendingHtml || `<div class="muted">የሚጠበቅ ክፍያ የለም</div>`;
 
-      const usersHtml = (data.users || []).map((u) => `
-        <div class="item">
-          <div>
-            <div><strong>${esc(u.name)}</strong> (ID: ${u.id}) — <span class="muted">${esc(u.phone || "-")}</span></div>
-            <div class="muted">ሁኔታ: ${u.status} | የቀሩ ቀናት: ${u.daysLeft}</div>
+      const usersHtml = (data.users || []).map((u) => {
+        const actionBtn =
+          u.status === "frozen"
+            ? `<button class="green" onclick="unfreezeUser(${u.id})">▶️ ቀጥል (Unfreeze)</button>`
+            : u.status === "active"
+            ? `<button class="amber" onclick="freezeUser(${u.id})">❄️ አቁም (Freeze)</button>`
+            : `<button class="green" onclick="startUser(${u.id})">✅ Start (30 ቀን)</button>`;
+
+        return `
+          <div class="item">
+            <div>
+              <div><strong>${esc(u.name)}</strong> (ID: ${u.id}) — <span class="muted">${esc(u.phone || "-")}</span></div>
+              <div class="muted">ሁኔታ: ${esc(u.status)} | የቀሩ ቀናት: ${u.daysLeft} | Streak: ${u.streakDays || 0} ቀን | Check-in: ${esc(u.lastCheckinDate || "-")}</div>
+            </div>
+            <div class="row">${actionBtn}</div>
           </div>
-          <button class="green" onclick="startUser(${u.id})">✅ Start (30 ቀን)</button>
-        </div>
-      `).join("");
+        `;
+      }).join("");
       document.getElementById("usersList").innerHTML = usersHtml || `<div class="muted">ምንም አባል አልተገኘም</div>`;
     }
 
     async function startUser(targetUserId) {
+      const sel = document.getElementById(`pkg_${targetUserId}`);
+      const packageKey = sel ? sel.value : "1m";
       const res = await fetch("/api/admin/start-user", {
+        method: "POST",
+        headers: H,
+        body: JSON.stringify({ targetUserId, packageKey })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      loadOverview();
+    }
+
+    async function rejectUser(targetUserId) {
+      const reason = prompt("ውድቅ የተደረገበትን ምክንያት ያስገቡ፡-", "የክፍያ ማረጋገጫው በትክክል አልታየም");
+      if (reason === null) return;
+      const res = await fetch("/api/admin/reject-user", {
+        method: "POST",
+        headers: H,
+        body: JSON.stringify({ targetUserId, reason })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      loadOverview();
+    }
+
+    async function freezeUser(targetUserId) {
+      const res = await fetch("/api/admin/freeze-user", {
         method: "POST",
         headers: H,
         body: JSON.stringify({ targetUserId })
@@ -156,6 +231,44 @@
       const out = await res.json();
       if (!out.ok) alert(out.error || "ስህተት");
       loadOverview();
+    }
+
+    async function unfreezeUser(targetUserId) {
+      const res = await fetch("/api/admin/unfreeze-user", {
+        method: "POST",
+        headers: H,
+        body: JSON.stringify({ targetUserId })
+      });
+      const out = await res.json();
+      if (!out.ok) alert(out.error || "ስህተት");
+      loadOverview();
+    }
+
+    async function sendBroadcast() {
+      const message = document.getElementById("broadcastInput").value.trim();
+      if (!message) return alert("መልዕክት ያስገቡ");
+      const res = await fetch("/api/admin/broadcast", {
+        method: "POST",
+        headers: H,
+        body: JSON.stringify({ message })
+      });
+      const out = await res.json();
+      document.getElementById("broadcastStatus").textContent = out.ok
+        ? `✅ ለ${out.sent}/${out.total} አባላት ተልኳል።`
+        : (out.error || "ስህተት");
+      if (out.ok) document.getElementById("broadcastInput").value = "";
+    }
+
+    async function exportCsv() {
+      const res = await fetch("/api/admin/export-csv", { headers: { "x-init-data": tg?.initData || "" } });
+      if (!res.ok) return alert("CSV ማውረድ አልተሳካም");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "gym_members.csv";
+      a.click();
+      URL.revokeObjectURL(url);
     }
 
     async function addSubAdmin() {

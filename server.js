@@ -2,6 +2,7 @@ const express = require("express");
 const fs = require("fs");
 const crypto = require("crypto");
 const path = require("path");
+const { createClient } = require("@libsql/client");
 const Database = require("better-sqlite3");
 const TelegramBot = require("node-telegram-bot-api");
 
@@ -10,9 +11,18 @@ const SUPER_ADMIN_ID = Number(process.env.SUPER_ADMIN_ID || 8679907355);
 const APP_URL = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || "https://your-domain.com";
 const PORT = process.env.PORT || 3000;
 
+const TELEBIRR_INFO = process.env.TELEBIRR_INFO || "Telebirr: 09XXXXXXXX (ስም: የጂም ስም)";
+const CBE_INFO = process.env.CBE_INFO || "CBE: 1000XXXXXXXXX (ስም: የጂም ስም)";
+
+const PACKAGES = {
+  "1m": { key: "1m", label: "1 ወር (30 ቀን)", days: 30, price: Number(process.env.PRICE_1M || 1500) },
+  "3m": { key: "3m", label: "3 ወር (90 ቀን)", days: 90, price: Number(process.env.PRICE_3M || 4000) },
+  "6m": { key: "6m", label: "6 ወር (180 ቀን)", days: 180, price: Number(process.env.PRICE_6M || 7500) }
+};
+
 const MAX_SUB_ADMINS = 10;
-const PACKAGE_DAYS = 30;
 const REMINDER_DAYS = 2;
+const ABSENT_DAYS_THRESHOLD = 3;
 
 const ETH_MONTHS = [
   "መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት",
@@ -57,53 +67,148 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const db = new Database(process.env.DB_PATH || path.join(__dirname, "gym.sqlite"));
-db.pragma("journal_mode = WAL");
+const useTurso = Boolean(process.env.TURSO_DATABASE_URL);
+const localSqlite = useTurso ? null : new Database(process.env.DB_PATH || path.join(__dirname, "gym.sqlite"));
+if (localSqlite) localSqlite.pragma("journal_mode = WAL");
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS admins (
-    id INTEGER PRIMARY KEY,
-    role TEXT NOT NULL CHECK(role IN ('super', 'sub')),
-    created_at TEXT NOT NULL
-  );
+const tursoClient = useTurso
+  ? createClient({
+      url: process.env.TURSO_DATABASE_URL,
+      authToken: process.env.TURSO_AUTH_TOKEN
+    })
+  : null;
 
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    username TEXT DEFAULT '',
-    phone TEXT DEFAULT '',
-    registration_step TEXT DEFAULT 'done',
-    status TEXT NOT NULL DEFAULT 'pending',
-    start_date TEXT,
-    end_date TEXT,
-    reminded_before_expiry INTEGER NOT NULL DEFAULT 0,
-    last_motivation_day INTEGER NOT NULL DEFAULT 0
-  );
-
-  CREATE TABLE IF NOT EXISTS pending_proofs (
-    user_id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    proof_text TEXT DEFAULT '',
-    photo_path TEXT,
-    sent_at TEXT NOT NULL
-  );
-`);
-
-const userCols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
-if (!userCols.includes("last_motivation_day")) {
-  db.exec("ALTER TABLE users ADD COLUMN last_motivation_day INTEGER NOT NULL DEFAULT 0");
-}
-if (!userCols.includes("phone")) {
-  db.exec("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''");
-}
-if (!userCols.includes("registration_step")) {
-  db.exec("ALTER TABLE users ADD COLUMN registration_step TEXT DEFAULT 'done'");
+function convertSql(sql) {
+  if (!useTurso) return sql;
+  return sql.replace(/INTEGER PRIMARY KEY/gi, "INTEGER PRIMARY KEY AUTOINCREMENT");
 }
 
-db.prepare(`
-  INSERT OR IGNORE INTO admins (id, role, created_at)
-  VALUES (?, 'super', ?)
-`).run(SUPER_ADMIN_ID, new Date().toISOString());
+const db = {
+  async exec(sql) {
+    if (useTurso) {
+      const statements = sql
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const st of statements) {
+        await tursoClient.execute(convertSql(st));
+      }
+    } else {
+      localSqlite.exec(sql);
+    }
+  },
+  async get(sql, params = []) {
+    if (useTurso) {
+      const res = await tursoClient.execute({ sql, args: params });
+      return res.rows[0] ? { ...res.rows[0] } : undefined;
+    }
+    return localSqlite.prepare(sql).get(...params);
+  },
+  async all(sql, params = []) {
+    if (useTurso) {
+      const res = await tursoClient.execute({ sql, args: params });
+      return res.rows.map((r) => ({ ...r }));
+    }
+    return localSqlite.prepare(sql).all(...params);
+  },
+  async run(sql, params = []) {
+    if (useTurso) {
+      return tursoClient.execute({ sql, args: params });
+    }
+    return localSqlite.prepare(sql).run(...params);
+  }
+};
+
+async function initDatabase() {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS admins (
+      id INTEGER PRIMARY KEY,
+      role TEXT NOT NULL CHECK(role IN ('super', 'sub')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      username TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      registration_step TEXT DEFAULT 'done',
+      status TEXT NOT NULL DEFAULT 'pending',
+      package_key TEXT NOT NULL DEFAULT '1m',
+      package_days INTEGER NOT NULL DEFAULT 30,
+      amount_paid INTEGER NOT NULL DEFAULT 1500,
+      start_date TEXT,
+      end_date TEXT,
+      frozen_at TEXT,
+      remaining_days_on_freeze INTEGER DEFAULT 0,
+      reminded_before_expiry INTEGER NOT NULL DEFAULT 0,
+      last_motivation_day INTEGER NOT NULL DEFAULT 0,
+      streak_days INTEGER NOT NULL DEFAULT 0,
+      last_checkin_date TEXT,
+      last_absent_reminder_date TEXT,
+      last_rejection_reason TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_proofs (
+      user_id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      package_key TEXT NOT NULL DEFAULT '1m',
+      proof_text TEXT DEFAULT '',
+      photo_path TEXT,
+      sent_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      package_key TEXT NOT NULL,
+      days INTEGER NOT NULL,
+      amount INTEGER NOT NULL,
+      paid_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS checkins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      checkin_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  const safeAlter = async (sql) => {
+    try {
+      await db.exec(sql);
+    } catch (_) {}
+  };
+
+  await safeAlter("ALTER TABLE users ADD COLUMN last_motivation_day INTEGER NOT NULL DEFAULT 0");
+  await safeAlter("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''");
+  await safeAlter("ALTER TABLE users ADD COLUMN registration_step TEXT DEFAULT 'done'");
+  await safeAlter("ALTER TABLE users ADD COLUMN package_key TEXT NOT NULL DEFAULT '1m'");
+  await safeAlter("ALTER TABLE users ADD COLUMN package_days INTEGER NOT NULL DEFAULT 30");
+  await safeAlter("ALTER TABLE users ADD COLUMN amount_paid INTEGER NOT NULL DEFAULT 1500");
+  await safeAlter("ALTER TABLE users ADD COLUMN frozen_at TEXT");
+  await safeAlter("ALTER TABLE users ADD COLUMN remaining_days_on_freeze INTEGER DEFAULT 0");
+  await safeAlter("ALTER TABLE users ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0");
+  await safeAlter("ALTER TABLE users ADD COLUMN last_checkin_date TEXT");
+  await safeAlter("ALTER TABLE users ADD COLUMN last_absent_reminder_date TEXT");
+  await safeAlter("ALTER TABLE users ADD COLUMN last_rejection_reason TEXT DEFAULT ''");
+  await safeAlter("ALTER TABLE pending_proofs ADD COLUMN package_key TEXT NOT NULL DEFAULT '1m'");
+
+  await db.run(
+    `INSERT OR IGNORE INTO admins (id, role, created_at) VALUES (?, 'super', ?)`,
+    [SUPER_ADMIN_ID, new Date().toISOString()]
+  );
+}
+
+function getPackage(pkgKey) {
+  return PACKAGES[pkgKey] || PACKAGES["1m"];
+}
+
+function toDateKey(d = new Date()) {
+  const eat = new Date(new Date(d).getTime() + 3 * 60 * 60 * 1000);
+  return eat.toISOString().slice(0, 10);
+}
 
 function toEthiopianDate(dateInput = new Date()) {
   const d = new Date(dateInput);
@@ -128,59 +233,91 @@ function toEthiopianDate(dateInput = new Date()) {
   };
 }
 
-function getCurrentDayNumber(startDateIso, now = new Date()) {
-  if (!startDateIso) return 1;
-  const startMs = new Date(startDateIso).getTime();
+function getCurrentDayNumber(user, now = new Date()) {
+  const pkgDays = Number(user.package_days) || 30;
+  if (!user.start_date) return 1;
+  const startMs = new Date(user.start_date).getTime();
   const nowMs = new Date(now).getTime();
   const elapsedDays = Math.floor((nowMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
-  return Math.max(1, Math.min(PACKAGE_DAYS, elapsedDays));
+  return Math.max(1, Math.min(pkgDays, elapsedDays));
 }
 
 function buildDailyMotivationMessage(user, now = new Date()) {
-  const dayNum = getCurrentDayNumber(user.start_date, now);
-  const quote = DAILY_GYM_MOTIVATIONS[dayNum - 1] || DAILY_GYM_MOTIVATIONS[0];
+  const pkgDays = Number(user.package_days) || 30;
+  const dayNum = getCurrentDayNumber(user, now);
+  const quote = DAILY_GYM_MOTIVATIONS[(dayNum - 1) % DAILY_GYM_MOTIVATIONS.length];
   const ethDate = toEthiopianDate(now);
 
   return (
-    `🏋️ የጂም ሞቲቬሽን — ቀን ${dayNum} / ${PACKAGE_DAYS}\n\n` +
+    `🏋️ የጂም ሞቲቬሽን — ቀን ${dayNum} / ${pkgDays}\n\n` +
     `${quote}\n\n` +
     `📅 ቀን፡ ${ethDate.formatted}`
   );
 }
 
+function buildPaymentInfoText() {
+  const pkgLines = Object.values(PACKAGES)
+    .map((p) => `• ${p.label} — ${p.price.toLocaleString()} ብር`)
+    .join("\n");
+  return (
+    `💳 የክፍያ መንገዶች፡-\n` +
+    `${TELEBIRR_INFO}\n` +
+    `${CBE_INFO}\n\n` +
+    `📦 ፓኬጆች፡-\n${pkgLines}`
+  );
+}
+
 const app = express();
 app.use(express.json({ limit: "10mb" }));
-// Only expose the two mini-app pages (not server.js or the database)
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, status: "awake", timestamp: new Date().toISOString() });
+});
+
 app.get("/", (req, res) => res.send("Gym bot is running ✅"));
 app.get("/index.html", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
 app.get("/admin.html", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
 app.use("/uploads", express.static(UPLOADS_DIR));
 
 const adminAwaitingId = new Set();
+const adminAwaitingReject = new Map();
+const adminAwaitingBroadcast = new Set();
 
 function isSuperAdmin(userId) {
   return Number(userId) === Number(SUPER_ADMIN_ID);
 }
 
-function isAdmin(userId) {
-  const row = db.prepare("SELECT 1 FROM admins WHERE id = ?").get(Number(userId));
+async function isAdmin(userId) {
+  const row = await db.get("SELECT 1 FROM admins WHERE id = ?", [Number(userId)]);
   return Boolean(row);
 }
 
-function getSubAdminCount() {
-  const row = db.prepare("SELECT COUNT(*) AS cnt FROM admins WHERE role = 'sub'").get();
-  return row ? row.cnt : 0;
+async function getSubAdminCount() {
+  const row = await db.get("SELECT COUNT(*) AS cnt FROM admins WHERE role = 'sub'");
+  return row ? Number(row.cnt) : 0;
 }
 
 function computeMembership(user) {
+  const pkgDays = Number(user.package_days) || 30;
   if (!user) {
-    return { status: "pending", daysLeft: 0, currentDay: 0, startDate: null, endDate: null };
+    return { status: "pending", daysLeft: 0, currentDay: 0, packageDays: pkgDays, startDate: null, endDate: null };
+  }
+  if (user.status === "frozen") {
+    return {
+      status: "frozen",
+      daysLeft: Number(user.remaining_days_on_freeze) || 0,
+      currentDay: getCurrentDayNumber(user),
+      packageDays: pkgDays,
+      startDate: user.start_date || null,
+      endDate: user.end_date || null
+    };
   }
   if (user.status !== "active" || !user.end_date) {
     return {
       status: user.status || "pending",
       daysLeft: 0,
       currentDay: 0,
+      packageDays: pkgDays,
       startDate: user.start_date || null,
       endDate: user.end_date || null
     };
@@ -192,29 +329,32 @@ function computeMembership(user) {
     return {
       status: "expired",
       daysLeft: 0,
-      currentDay: PACKAGE_DAYS,
+      currentDay: pkgDays,
+      packageDays: pkgDays,
       startDate: user.start_date,
       endDate: user.end_date
     };
   }
   const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-  const currentDay = getCurrentDayNumber(user.start_date, now);
+  const currentDay = getCurrentDayNumber(user, now);
   return {
     status: "active",
     daysLeft,
     currentDay,
+    packageDays: pkgDays,
     startDate: user.start_date,
     endDate: user.end_date
   };
 }
 
-function syncUserState(user) {
+async function syncUserState(user) {
   if (!user) return null;
   const mem = computeMembership(user);
   if (user.status === "active" && mem.status === "expired") {
-    db.prepare("UPDATE users SET status = 'expired' WHERE id = ?").run(user.id);
+    await db.run("UPDATE users SET status = 'expired' WHERE id = ?", [user.id]);
     user.status = "expired";
   }
+  const todayKey = toDateKey(new Date());
   return {
     id: user.id,
     name: user.name,
@@ -222,35 +362,155 @@ function syncUserState(user) {
     phone: user.phone || "",
     registrationStep: user.registration_step || "done",
     status: mem.status,
+    packageKey: user.package_key || "1m",
+    packageDays: mem.packageDays,
+    amountPaid: Number(user.amount_paid) || getPackage(user.package_key).price,
     daysLeft: mem.daysLeft,
     currentDay: mem.currentDay,
     startDate: mem.startDate,
     endDate: mem.endDate,
+    streakDays: Number(user.streak_days) || 0,
+    checkedInToday: user.last_checkin_date === todayKey,
+    lastCheckinDate: user.last_checkin_date || null,
+    lastRejectionReason: user.last_rejection_reason || "",
     ethiopianDate: toEthiopianDate(new Date()).formatted
   };
 }
 
-function activate30Days(targetUserId) {
-  const user = db.prepare("SELECT * FROM users WHERE id = ?").get(Number(targetUserId));
+async function activatePackage(targetUserId, pkgKey = "1m") {
+  const user = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
   if (!user) return null;
 
+  const pkg = getPackage(pkgKey || user.package_key || "1m");
   const start = new Date();
-  const end = new Date(start.getTime() + PACKAGE_DAYS * 24 * 60 * 60 * 1000);
+  const end = new Date(start.getTime() + pkg.days * 24 * 60 * 60 * 1000);
 
-  db.prepare(`
-    UPDATE users
-    SET status = 'active',
-        start_date = ?,
-        end_date = ?,
-        reminded_before_expiry = 0,
-        last_motivation_day = 0
-    WHERE id = ?
-  `).run(start.toISOString(), end.toISOString(), Number(targetUserId));
+  await db.run(
+    `UPDATE users
+     SET status = 'active',
+         package_key = ?,
+         package_days = ?,
+         amount_paid = ?,
+         start_date = ?,
+         end_date = ?,
+         frozen_at = NULL,
+         remaining_days_on_freeze = 0,
+         reminded_before_expiry = 0,
+         last_motivation_day = 0,
+         last_rejection_reason = ''
+     WHERE id = ?`,
+    [pkg.key, pkg.days, pkg.price, start.toISOString(), end.toISOString(), Number(targetUserId)]
+  );
 
-  db.prepare("DELETE FROM pending_proofs WHERE user_id = ?").run(Number(targetUserId));
+  await db.run(
+    `INSERT INTO payments (user_id, package_key, days, amount, paid_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [Number(targetUserId), pkg.key, pkg.days, pkg.price, start.toISOString()]
+  );
 
-  const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(Number(targetUserId));
+  await db.run("DELETE FROM pending_proofs WHERE user_id = ?", [Number(targetUserId)]);
+
+  const updated = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
   return syncUserState(updated);
+}
+
+async function freezeUserPackage(targetUserId) {
+  const user = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  if (!user || user.status !== "active" || !user.end_date) return null;
+  const diffMs = new Date(user.end_date).getTime() - Date.now();
+  const daysLeft = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+
+  await db.run(
+    `UPDATE users
+     SET status = 'frozen',
+         frozen_at = ?,
+         remaining_days_on_freeze = ?
+     WHERE id = ?`,
+    [new Date().toISOString(), daysLeft, Number(targetUserId)]
+  );
+  const updated = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  return syncUserState(updated);
+}
+
+async function unfreezeUserPackage(targetUserId) {
+  const user = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  if (!user || user.status !== "frozen") return null;
+  const daysLeft = Math.max(1, Number(user.remaining_days_on_freeze) || 1);
+  const newEnd = new Date(Date.now() + daysLeft * 24 * 60 * 60 * 1000);
+
+  await db.run(
+    `UPDATE users
+     SET status = 'active',
+         end_date = ?,
+         frozen_at = NULL,
+         remaining_days_on_freeze = 0
+     WHERE id = ?`,
+    [newEnd.toISOString(), Number(targetUserId)]
+  );
+  const updated = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  return syncUserState(updated);
+}
+
+async function performCheckin(targetUserId) {
+  const user = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  if (!user) return { ok: false, error: "ተጠቃሚ አልተገኘም" };
+  const mem = computeMembership(user);
+  if (mem.status !== "active") {
+    return { ok: false, error: "የጂም ፓኬጅዎ ንቁ (Active) አይደለም" };
+  }
+
+  const todayKey = toDateKey(new Date());
+  if (user.last_checkin_date === todayKey) {
+    return { ok: true, alreadyCheckedIn: true, streakDays: Number(user.streak_days) || 1, lastCheckinDate: todayKey };
+  }
+
+  const yesterdayDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const yesterdayKey = toDateKey(yesterdayDate);
+  const newStreak = user.last_checkin_date === yesterdayKey ? (Number(user.streak_days) || 0) + 1 : 1;
+
+  await db.run(
+    `UPDATE users SET streak_days = ?, last_checkin_date = ? WHERE id = ?`,
+    [newStreak, todayKey, Number(targetUserId)]
+  );
+  await db.run(
+    `INSERT INTO checkins (user_id, checkin_date, created_at) VALUES (?, ?, ?)`,
+    [Number(targetUserId), todayKey, new Date().toISOString()]
+  );
+
+  return { ok: true, alreadyCheckedIn: false, streakDays: newStreak, lastCheckinDate: todayKey };
+}
+
+async function broadcastToAllUsers(messageText) {
+  const users = await db.all("SELECT id FROM users");
+  let sent = 0;
+  let failed = 0;
+  for (const u of users) {
+    try {
+      await bot.sendMessage(u.id, `📢 ማሳወቂያ ከጂም፡-\n\n${messageText}`);
+      sent += 1;
+    } catch (_) {
+      failed += 1;
+    }
+  }
+  return { sent, failed, total: users.length };
+}
+
+async function rejectUserProof(targetUserId, reason = "የክፍያ ማረጋገጫው በትክክል አልታየም ወይም አልተሟላም") {
+  const targetUser = await db.get("SELECT * FROM users WHERE id = ?", [Number(targetUserId)]);
+  if (!targetUser) return null;
+
+  const cleanReason = String(reason || "").trim() || "የክፍያ ማረጋገጫው በትክክል አልታየም";
+  await db.run("DELETE FROM pending_proofs WHERE user_id = ?", [Number(targetUserId)]);
+  await db.run("UPDATE users SET last_rejection_reason = ? WHERE id = ?", [cleanReason, Number(targetUserId)]);
+
+  try {
+    await bot.sendMessage(
+      Number(targetUserId),
+      `❌ የላኩት የክፍያ ማረጋገጫ ውድቅ ተደርጓል።\nምክንያት፡ ${cleanReason}\n\nእባክዎ አስተካክለው እንደገና ይላኩ።\n\n${buildPaymentInfoText()}`
+    );
+  } catch (_) {}
+
+  return { id: Number(targetUserId), name: targetUser.name, reason: cleanReason };
 }
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
@@ -261,21 +521,21 @@ process.on("uncaughtException", (err) => console.error("Uncaught:", err));
 async function sendDaily10AmMotivations(now = new Date()) {
   const eatTime = new Date(now.getTime() + 3 * 60 * 60 * 1000);
   const hour = eatTime.getUTCHours();
-  if (hour !== 10) return; // 10:00 AM Ethiopia time
+  if (hour !== 10) return;
 
-  const activeUsers = db.prepare("SELECT * FROM users WHERE status = 'active'").all();
+  const activeUsers = await db.all("SELECT * FROM users WHERE status = 'active'");
   for (const u of activeUsers) {
     const mem = computeMembership(u);
     if (mem.status === "expired") {
-      db.prepare("UPDATE users SET status = 'expired' WHERE id = ?").run(u.id);
+      await db.run("UPDATE users SET status = 'expired' WHERE id = ?", [u.id]);
       continue;
     }
 
-    const dayNum = getCurrentDayNumber(u.start_date, now);
+    const dayNum = getCurrentDayNumber(u, now);
     if (Number(u.last_motivation_day) === dayNum) continue;
 
     const msgText = buildDailyMotivationMessage(u, now);
-    db.prepare("UPDATE users SET last_motivation_day = ? WHERE id = ?").run(dayNum, u.id);
+    await db.run("UPDATE users SET last_motivation_day = ? WHERE id = ?", [dayNum, u.id]);
 
     try {
       await bot.sendMessage(u.id, msgText);
@@ -283,54 +543,97 @@ async function sendDaily10AmMotivations(now = new Date()) {
   }
 }
 
-async function runExpiryReminders() {
-  const activeUsers = db.prepare("SELECT * FROM users WHERE status = 'active'").all();
+async function runExpiryAndAbsentReminders() {
+  const activeUsers = await db.all("SELECT * FROM users WHERE status = 'active'");
+  const expiringSoonList = [];
+  const todayKey = toDateKey(new Date());
+
   for (const u of activeUsers) {
     const mem = computeMembership(u);
     if (mem.status === "expired") {
-      db.prepare("UPDATE users SET status = 'expired' WHERE id = ?").run(u.id);
+      await db.run("UPDATE users SET status = 'expired' WHERE id = ?", [u.id]);
       try {
         await bot.sendMessage(
           u.id,
-          "❌ የ30 ቀን የጂም ፓኬጅዎ አልቋል (Expired)። ለማደስ ክፍያ ከፍለው ማረጋገጫ ይላኩ።"
+          `❌ የጂም ፓኬጅዎ አልቋል (Expired)። ለማደስ ክፍያ ከፍለው ማረጋገጫ ይላኩ።\n\n${buildPaymentInfoText()}`
         );
       } catch (_) {}
       continue;
     }
 
-    if (mem.daysLeft <= REMINDER_DAYS && u.reminded_before_expiry === 0) {
-      db.prepare("UPDATE users SET reminded_before_expiry = 1 WHERE id = ?").run(u.id);
+    if (mem.daysLeft <= REMINDER_DAYS) {
+      expiringSoonList.push(`${u.name} (ID: ${u.id}, ${u.phone || "-"}) — ${mem.daysLeft} ቀን ቀርቷል`);
+      if (Number(u.reminded_before_expiry) === 0) {
+        await db.run("UPDATE users SET reminded_before_expiry = 1 WHERE id = ?", [u.id]);
+        try {
+          await bot.sendMessage(
+            u.id,
+            `⏳ ማሳሰቢያ፡ የጂም ፓኬጅዎ ሊያልቅ ${mem.daysLeft} ቀን ብቻ ቀርቶታል (የሚያበቃበት፡ ${mem.endDate.slice(0, 10)})።`
+          );
+        } catch (_) {}
+      }
+    }
+
+    const refDateStr = u.last_checkin_date || u.start_date;
+    if (refDateStr) {
+      const refMs = u.last_checkin_date
+        ? new Date(`${u.last_checkin_date}T00:00:00+03:00`).getTime()
+        : new Date(u.start_date).getTime();
+      const absentDays = Math.floor((Date.now() - refMs) / (1000 * 60 * 60 * 24));
+      if (absentDays > ABSENT_DAYS_THRESHOLD && u.last_absent_reminder_date !== todayKey) {
+        await db.run("UPDATE users SET last_absent_reminder_date = ? WHERE id = ?", [todayKey, u.id]);
+        try {
+          await bot.sendMessage(
+            u.id,
+            `💪 ሰላም ${u.name}! ከ${absentDays} ቀናት በላይ ጂም አልገቡም (Streak: ${u.streak_days || 0} ቀን)። ዛሬ ጂም ገብተው Check-in ያድርጉ፤ ኃይልዎን እንቀጥል!`
+          );
+        } catch (_) {}
+      }
+    }
+  }
+
+  if (expiringSoonList.length > 0) {
+    const admins = await db.all("SELECT id FROM admins");
+    const adminMsg = `⏰ ፓኬጃቸው ሊያልቅ የተቃረቡ አባላት (${expiringSoonList.length}):-\n\n${expiringSoonList.join("\n")}`;
+    for (const adm of admins) {
       try {
-        await bot.sendMessage(
-          u.id,
-          `⏳ ማሳሰቢያ፡ የጂም ፓኬጅዎ ሊያልቅ ${mem.daysLeft} ቀን ብቻ ቀርቶታል (የሚያበቃበት፡ ${mem.endDate.slice(0, 10)})።`
-        );
+        await bot.sendMessage(adm.id, adminMsg);
       } catch (_) {}
     }
   }
 }
 
 setInterval(() => {
-  sendDaily10AmMotivations(new Date());
+  sendDaily10AmMotivations(new Date()).catch(() => {});
 }, 60 * 1000);
 
-setInterval(runExpiryReminders, 60 * 60 * 1000);
+setInterval(() => {
+  runExpiryAndAbsentReminders().catch(() => {});
+}, 6 * 60 * 60 * 1000);
+
+if (APP_URL && APP_URL.startsWith("http")) {
+  setInterval(() => {
+    fetch(`${APP_URL}/health`).catch(() => {});
+  }, 10 * 60 * 1000);
+}
 
 bot.onText(/\/start/, async (msg) => {
   const userId = msg.from.id;
   const tgUsername = msg.from.username ? `@${msg.from.username}` : "";
-  const existing = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  const existing = await db.get("SELECT * FROM users WHERE id = ?", [userId]);
+  const paymentInfo = buildPaymentInfoText();
 
   if (!existing) {
     const fallbackName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") || "አዲስ አባል";
-    db.prepare(`
-      INSERT INTO users (id, name, username, phone, registration_step, status)
-      VALUES (?, ?, ?, '', 'awaiting_phone', 'pending')
-    `).run(userId, fallbackName, tgUsername);
+    await db.run(
+      `INSERT INTO users (id, name, username, phone, registration_step, status)
+       VALUES (?, ?, ?, '', 'awaiting_phone', 'pending')`,
+      [userId, fallbackName, tgUsername]
+    );
 
     return bot.sendMessage(
       msg.chat.id,
-      `ሰላም! የቴሌግራም መለያዎ (${tgUsername || "ያለ ዩዘርኔም"}) ተለይቷል።\n\nመጀመሪያ የቴሌግራም ስልክ ቁጥርዎን (Contact) ከታች ባለው ቁልፍ ያጋሩ፡-`,
+      `ሰላም! የቴሌግራም መለያዎ (${tgUsername || "ያለ ዩዘርኔም"}) ተለይቷል።\n\n${paymentInfo}\n\nመጀመሪያ የቴሌግራም ስልክ ቁጥርዎን (Contact) ከታች ባለው ቁልፍ ያጋሩ፡-`,
       {
         reply_markup: {
           keyboard: [[{ text: "📱 ስልክ ቁጥር አጋራ (Share Contact)", request_contact: true }]],
@@ -341,14 +644,14 @@ bot.onText(/\/start/, async (msg) => {
     );
   }
 
-  db.prepare("UPDATE users SET username = ? WHERE id = ?").run(tgUsername, userId);
-  const row = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  await db.run("UPDATE users SET username = ? WHERE id = ?", [tgUsername, userId]);
+  const row = await db.get("SELECT * FROM users WHERE id = ?", [userId]);
 
   if (!row.phone || row.registration_step === "awaiting_phone") {
-    db.prepare("UPDATE users SET registration_step = 'awaiting_phone' WHERE id = ?").run(userId);
+    await db.run("UPDATE users SET registration_step = 'awaiting_phone' WHERE id = ?", [userId]);
     return bot.sendMessage(
       msg.chat.id,
-      "📱 እባክዎ የቴሌግራም ስልክ ቁጥርዎን በኮንታክት ቁልፍ ያጋሩ፡-",
+      `📱 እባክዎ የቴሌግራም ስልክ ቁጥርዎን በኮንታክት ቁልፍ ያጋሩ፡-\n\n${paymentInfo}`,
       {
         reply_markup: {
           keyboard: [[{ text: "📱 ስልክ ቁጥር አጋራ (Share Contact)", request_contact: true }]],
@@ -363,11 +666,15 @@ bot.onText(/\/start/, async (msg) => {
     return bot.sendMessage(msg.chat.id, "የጂም መመዝገብ የፈለገበትን ስም እባክዎ ያስገቡ");
   }
 
-  const state = syncUserState(row);
+  const state = await syncUserState(row);
+  const adminUser = await isAdmin(userId);
   const rows = [
     [{ text: "🏋️ የአባልነት ገጽ (Mini App)", web_app: { url: `${APP_URL}/index.html` } }]
   ];
-  if (isAdmin(userId)) {
+  if (state.status === "active") {
+    rows.push([{ text: "✅ ዛሬ ጂም ገብቻለሁ (Check-in)", callback_data: "member_checkin" }]);
+  }
+  if (adminUser) {
     rows.push([{ text: "🛡️ አድሚን ዳሽቦርድ (Admin)", web_app: { url: `${APP_URL}/admin.html` } }]);
   }
   if (isSuperAdmin(userId)) {
@@ -383,14 +690,20 @@ bot.onText(/\/start/, async (msg) => {
     const motivationPreview = buildDailyMotivationMessage(row, new Date());
     await bot.sendMessage(
       msg.chat.id,
-      `ሰላም ${state.name}!\n📞 ስልክ: ${state.phone}\n✅ ሁኔታ: ንቁ (Active) — ቀን ${state.currentDay}/${PACKAGE_DAYS}\n📅 የጀመሩበት: ${state.startDate.slice(0, 10)}\n⏳ የሚያበቃበት: ${state.endDate.slice(0, 10)}\n📆 የቀሩ ቀናት: ${state.daysLeft} ቀን\n\n${motivationPreview}`,
+      `ሰላም ${state.name}!\n📞 ስልክ: ${state.phone}\n✅ ሁኔታ: ንቁ (Active) — ቀን ${state.currentDay}/${state.packageDays}\n🔥 ተከታታይ ቀናት (Streak): ${state.streakDays} ቀን\n📅 የጀመሩበት: ${state.startDate.slice(0, 10)}\n⏳ የሚያበቃበት: ${state.endDate.slice(0, 10)}\n📆 የቀሩ ቀናት: ${state.daysLeft} ቀን\n\n${paymentInfo}\n\n${motivationPreview}`,
       keyboard
     );
   } else {
-    const statusText = state.status === "expired" ? "❌ ፓኬጅ አልቋል (Expired)" : "⏳ ክፍያ በመጠባበቅ ላይ";
+    const statusText =
+      state.status === "frozen"
+        ? `❄️ ፓኬጅ ቆሟል (Frozen — ${state.daysLeft} ቀን ቀርቷል)`
+        : state.status === "expired"
+        ? "❌ ፓኬጅ አልቋል (Expired)"
+        : "⏳ ክፍያ በመጠባበቅ ላይ";
+    const rejNote = state.lastRejectionReason ? `\n⚠️ የመጨረሻ ውድቅ ምክንያት፡ ${state.lastRejectionReason}` : "";
     await bot.sendMessage(
       msg.chat.id,
-      `ሰላም ${state.name}!\n📞 ስልክ: ${state.phone}\nሁኔታ: ${statusText}\n📅 ቀን፡ ${state.ethiopianDate}\n\nወርሃዊ ክፍያ ከከፈሉ በኋላ የክፍያ ማረጋገጫ ፎቶ ወይም መልዕክት ይላኩ።`,
+      `ሰላም ${state.name}!\n📞 ስልክ: ${state.phone}\nሁኔታ: ${statusText}${rejNote}\n📅 ቀን፡ ${state.ethiopianDate}\n\n${paymentInfo}\n\nክፍያ ከከፈሉ በኋላ የክፍያ ማረጋገጫ ፎቶ ወይም መልዕክት ይላኩ።`,
       keyboard
     );
   }
@@ -400,7 +713,7 @@ bot.onText(/\/addadmin/, async (msg) => {
   if (!isSuperAdmin(msg.from.id)) {
     return bot.sendMessage(msg.chat.id, "ይህ ትዕዛዝ ለዋናው አድሚን ብቻ ነው።");
   }
-  const count = getSubAdminCount();
+  const count = await getSubAdminCount();
   if (count >= MAX_SUB_ADMINS) {
     return bot.sendMessage(msg.chat.id, `⚠️ ከፍተኛው የተጨማሪ አድሚኖች ቁጥር (${MAX_SUB_ADMINS}/${MAX_SUB_ADMINS}) ሞልቷል።`);
   }
@@ -415,7 +728,8 @@ bot.onText(/\/admins/, async (msg) => {
   if (!isSuperAdmin(msg.from.id)) {
     return bot.sendMessage(msg.chat.id, "ይህ ትዕዛዝ ለዋናው አድሚን ብቻ ነው።");
   }
-  const admins = db.prepare("SELECT id, role FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC").all();
+  const admins = await db.all("SELECT id, role FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC");
+  const count = await getSubAdminCount();
   const lines = admins.map((a) => `• ID: ${a.id} (${a.role === "super" ? "ዋና አድሚን" : "ንዑስ አድሚን"})`);
   const buttons = admins
     .filter((a) => a.role === "sub")
@@ -423,7 +737,7 @@ bot.onText(/\/admins/, async (msg) => {
 
   await bot.sendMessage(
     msg.chat.id,
-    `👥 የአድሚኖች ዝርዝር (${getSubAdminCount()}/${MAX_SUB_ADMINS} ንዑስ አድሚኖች):\n\n${lines.join("\n")}`,
+    `👥 የአድሚኖች ዝርዝር (${count}/${MAX_SUB_ADMINS} ንዑስ አድሚኖች):\n\n${lines.join("\n")}`,
     { reply_markup: { inline_keyboard: buttons } }
   );
 });
@@ -433,14 +747,15 @@ bot.on("contact", async (msg) => {
   const contactPhone = msg.contact?.phone_number || "";
   const tgUsername = msg.from.username ? `@${msg.from.username}` : "";
 
-  db.prepare(`
-    INSERT INTO users (id, name, username, phone, registration_step, status)
-    VALUES (?, 'አዲስ አባል', ?, ?, 'awaiting_name', 'pending')
-    ON CONFLICT(id) DO UPDATE SET
-      username = excluded.username,
-      phone = excluded.phone,
-      registration_step = 'awaiting_name'
-  `).run(userId, tgUsername, contactPhone);
+  await db.run(
+    `INSERT INTO users (id, name, username, phone, registration_step, status)
+     VALUES (?, 'አዲስ አባል', ?, ?, 'awaiting_name', 'pending')
+     ON CONFLICT(id) DO UPDATE SET
+       username = excluded.username,
+       phone = excluded.phone,
+       registration_step = 'awaiting_name'`,
+    [userId, tgUsername, contactPhone]
+  );
 
   await bot.sendMessage(
     msg.chat.id,
@@ -462,44 +777,65 @@ bot.on("message", async (msg) => {
     if (newId === SUPER_ADMIN_ID) {
       return bot.sendMessage(msg.chat.id, "ℹ️ ይህ ID የዋናው አድሚን ነው።");
     }
-    if (getSubAdminCount() >= MAX_SUB_ADMINS) {
+    const countBefore = await getSubAdminCount();
+    if (countBefore >= MAX_SUB_ADMINS) {
       return bot.sendMessage(msg.chat.id, `⚠️ ከፍተኛው የ${MAX_SUB_ADMINS} አድሚኖች ገደብ ሞልቷል።`);
     }
-    db.prepare("INSERT OR IGNORE INTO admins (id, role, created_at) VALUES (?, 'sub', ?)").run(newId, new Date().toISOString());
+    await db.run("INSERT OR IGNORE INTO admins (id, role, created_at) VALUES (?, 'sub', ?)", [newId, new Date().toISOString()]);
+    const countAfter = await getSubAdminCount();
     return bot.sendMessage(
       msg.chat.id,
-      `✅ ተጠቃሚ ID ${newId} አድሚን ሆኖ ተመድቧል። (${getSubAdminCount()}/${MAX_SUB_ADMINS})`
+      `✅ ተጠቃሚ ID ${newId} አድሚን ሆኖ ተመድቧል። (${countAfter}/${MAX_SUB_ADMINS})`
+    );
+  }
+
+  const adminUser = await isAdmin(userId);
+  if (adminUser && adminAwaitingReject.has(userId) && msg.text && !msg.text.startsWith("/")) {
+    const targetId = adminAwaitingReject.get(userId);
+    adminAwaitingReject.delete(userId);
+    const rej = await rejectUserProof(targetId, msg.text.trim());
+    return bot.sendMessage(
+      msg.chat.id,
+      rej
+        ? `❌ የተጠቃሚ ${rej.name} (${targetId}) ክፍያ ውድቅ ተደርጓል። ምክንያት፡ ${rej.reason}`
+        : "ተጠቃሚ አልተገኘም።"
+    );
+  }
+
+  if (adminUser && adminAwaitingBroadcast.has(userId) && msg.text && !msg.text.startsWith("/")) {
+    adminAwaitingBroadcast.delete(userId);
+    const stats = await broadcastToAllUsers(msg.text.trim());
+    return bot.sendMessage(
+      msg.chat.id,
+      `📢 ብሮድካስት ተልኳል! ለ${stats.sent}/${stats.total} አባላት ደርሷል (ያልተሳካ፡ ${stats.failed})።`
     );
   }
 
   if (msg.text && msg.text.startsWith("/")) return;
 
-  const currentUser = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  const currentUser = await db.get("SELECT * FROM users WHERE id = ?", [userId]);
   if (currentUser && currentUser.registration_step === "awaiting_name" && msg.text) {
     const gymName = msg.text.trim();
     if (!gymName) {
       return bot.sendMessage(msg.chat.id, "የጂም መመዝገብ የፈለገበትን ስም እባክዎ ያስገቡ");
     }
-    db.prepare(`
-      UPDATE users
-      SET name = ?, registration_step = 'done'
-      WHERE id = ?
-    `).run(gymName, userId);
+    await db.run("UPDATE users SET name = ?, registration_step = 'done' WHERE id = ?", [gymName, userId]);
 
     return bot.sendMessage(
       msg.chat.id,
-      `✅ ምዝገባ ተጠናቋል!\nስም: ${gymName}\nስልክ: ${currentUser.phone || "-"}\n\nአሁን ክፍያ ከከፈሉ በኋላ የክፍያ ማረጋገጫ ፎቶ ወይም መልዕክት ይላኩ።`
+      `✅ ምዝገባ ተጠናቋል!\nስም: ${gymName}\nስልክ: ${currentUser.phone || "-"}\n\n${buildPaymentInfoText()}\n\nአሁን ክፍያ ከከፈሉ በኋላ የክፍያ ማረጋገጫ ፎቶ ወይም መልዕክት ይላኩ።`
     );
   }
 
-  if (isAdmin(userId)) return;
+  if (adminUser) return;
 
   const fullName = currentUser?.name || [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") || "አባል";
-  db.prepare(`
-    INSERT INTO users (id, name, username, status)
-    VALUES (?, ?, ?, 'pending')
-    ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username
-  `).run(userId, fullName, msg.from.username ? `@${msg.from.username}` : "");
+  await db.run(
+    `INSERT INTO users (id, name, username, status)
+     VALUES (?, ?, ?, 'pending')
+     ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+    [userId, fullName, msg.from.username ? `@${msg.from.username}` : ""]
+  );
 
   let savedPhotoUrl = null;
   if (Array.isArray(msg.photo) && msg.photo.length > 0) {
@@ -517,27 +853,31 @@ bot.on("message", async (msg) => {
   }
 
   const proofText = msg.caption || msg.text || (savedPhotoUrl ? "[የክፍያ ፎቶ ተልኳል]" : "[የክፍያ ማረጋገጫ]");
+  const pkgKey = currentUser?.package_key || "1m";
+  const pkg = getPackage(pkgKey);
 
-  db.prepare(`
-    INSERT INTO pending_proofs (user_id, name, proof_text, photo_path, sent_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET
-      name = excluded.name,
-      proof_text = excluded.proof_text,
-      photo_path = COALESCE(excluded.photo_path, pending_proofs.photo_path),
-      sent_at = excluded.sent_at
-  `).run(userId, fullName, proofText, savedPhotoUrl, new Date().toISOString());
+  await db.run(
+    `INSERT INTO pending_proofs (user_id, name, package_key, proof_text, photo_path, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       name = excluded.name,
+       package_key = excluded.package_key,
+       proof_text = excluded.proof_text,
+       photo_path = COALESCE(excluded.photo_path, pending_proofs.photo_path),
+       sent_at = excluded.sent_at`,
+    [userId, fullName, pkg.key, proofText, savedPhotoUrl, new Date().toISOString()]
+  );
 
-  await bot.sendMessage(msg.chat.id, "✅ የክፍያ ማረጋገጫዎ ለአድሚኑ ተልኳል። ሲረጋገጥ የ30 ቀን ቆጠራዎ ይጀምራል።");
+  await bot.sendMessage(msg.chat.id, `✅ የክፍያ ማረጋገጫዎ (${pkg.label}) ለአድሚኑ ተልኳል። ሲረጋገጥ ፓኬጅዎ ይጀምራል።`);
 
-  const admins = db.prepare("SELECT id FROM admins").all();
+  const admins = await db.all("SELECT id FROM admins");
   for (const adm of admins) {
     try {
-      const caption = `💳 አዲስ የክፍያ ማረጋገጫ\nስም: ${fullName}\nስልክ: ${currentUser?.phone || "-"}\nID: ${userId}\nመልዕክት: ${proofText}`;
+      const caption = `💳 አዲስ የክፍያ ማረጋገጫ\nስም: ${fullName}\nስልክ: ${currentUser?.phone || "-"}\nID: ${userId}\nፓኬጅ: ${pkg.label} (${pkg.price} ብር)\nመልዕክት: ${proofText}`;
       const opts = {
         reply_markup: {
           inline_keyboard: [[
-            { text: "✅ አጽድቅ (30 ቀን)", callback_data: `approve_${userId}` },
+            { text: `✅ አጽድቅ (${pkg.days} ቀን)`, callback_data: `approve_${userId}_${pkg.key}` },
             { text: "❌ ውድቅ አድርግ", callback_data: `reject_${userId}` }
           ]]
         }
@@ -554,17 +894,30 @@ bot.on("message", async (msg) => {
 bot.on("callback_query", async (query) => {
   const actorId = query.from.id;
 
+  if (query.data === "member_checkin") {
+    const res = await performCheckin(actorId);
+    if (!res.ok) {
+      return bot.answerCallbackQuery(query.id, { text: res.error, show_alert: true });
+    }
+    const text = res.alreadyCheckedIn
+      ? `ℹ️ ዛሬ አስቀድመው Check-in አድርገዋል። Streak: ${res.streakDays} ቀን`
+      : `🔥 Check-in ተመዝግቧል! ተከታታይ ቀናት (Streak): ${res.streakDays} ቀን`;
+    await bot.sendMessage(query.message.chat.id, text);
+    return bot.answerCallbackQuery(query.id, { text: "Check-in ተመዝግቧል!" });
+  }
+
   if (query.data === "super_prompt_add") {
     if (!isSuperAdmin(actorId)) {
       return bot.answerCallbackQuery(query.id, { text: "ለዋናው አድሚን ብቻ ነው", show_alert: true });
     }
-    if (getSubAdminCount() >= MAX_SUB_ADMINS) {
+    const count = await getSubAdminCount();
+    if (count >= MAX_SUB_ADMINS) {
       return bot.answerCallbackQuery(query.id, { text: `የ${MAX_SUB_ADMINS} አድሚኖች ገደብ ሞልቷል`, show_alert: true });
     }
     adminAwaitingId.add(actorId);
     await bot.sendMessage(
       query.message.chat.id,
-      `የሚመድቡትን ሰው የቴሌግራም User ID ያስገቡ (${getSubAdminCount()}/${MAX_SUB_ADMINS}):`
+      `የሚመድቡትን ሰው የቴሌግራም User ID ያስገቡ (${count}/${MAX_SUB_ADMINS}):`
     );
     return bot.answerCallbackQuery(query.id);
   }
@@ -573,7 +926,8 @@ bot.on("callback_query", async (query) => {
     if (!isSuperAdmin(actorId)) {
       return bot.answerCallbackQuery(query.id, { text: "ለዋናው አድሚን ብቻ ነው", show_alert: true });
     }
-    const admins = db.prepare("SELECT id, role FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC").all();
+    const admins = await db.all("SELECT id, role FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC");
+    const count = await getSubAdminCount();
     const lines = admins.map((a) => `• ID: ${a.id} (${a.role === "super" ? "ዋና አድሚን" : "ንዑስ አድሚን"})`);
     const buttons = admins
       .filter((a) => a.role === "sub")
@@ -581,7 +935,7 @@ bot.on("callback_query", async (query) => {
 
     await bot.sendMessage(
       query.message.chat.id,
-      `👥 የአድሚኖች ዝርዝር (${getSubAdminCount()}/${MAX_SUB_ADMINS}):\n\n${lines.join("\n")}`,
+      `👥 የአድሚኖች ዝርዝር (${count}/${MAX_SUB_ADMINS}):\n\n${lines.join("\n")}`,
       { reply_markup: { inline_keyboard: buttons } }
     );
     return bot.answerCallbackQuery(query.id);
@@ -592,46 +946,50 @@ bot.on("callback_query", async (query) => {
       return bot.answerCallbackQuery(query.id, { text: "ለዋናው አድሚን ብቻ ነው", show_alert: true });
     }
     const targetAdminId = Number(query.data.split("_")[1]);
-    db.prepare("DELETE FROM admins WHERE id = ? AND role = 'sub'").run(targetAdminId);
+    await db.run("DELETE FROM admins WHERE id = ? AND role = 'sub'", [targetAdminId]);
+    const count = await getSubAdminCount();
     await bot.sendMessage(
       query.message.chat.id,
-      `🗑️ አድሚን ${targetAdminId} ተነስቷል። (${getSubAdminCount()}/${MAX_SUB_ADMINS})`
+      `🗑️ አድሚን ${targetAdminId} ተነስቷል። (${count}/${MAX_SUB_ADMINS})`
     );
     return bot.answerCallbackQuery(query.id, { text: "ተነስቷል" });
   }
 
-  if (!isAdmin(actorId)) {
+  const adminUser = await isAdmin(actorId);
+  if (!adminUser) {
     return bot.answerCallbackQuery(query.id, { text: "ለአድሚኖች ብቻ ነው", show_alert: true });
   }
 
-  const [action, targetIdStr] = query.data.split("_");
-  const targetId = Number(targetIdStr);
-  const targetUser = db.prepare("SELECT * FROM users WHERE id = ?").get(targetId);
+  const parts = query.data.split("_");
+  const action = parts[0];
+  const targetId = Number(parts[1]);
+  const pkgKey = parts[2] || "1m";
+  const targetUser = await db.get("SELECT * FROM users WHERE id = ?", [targetId]);
 
   if (!targetUser) {
     return bot.answerCallbackQuery(query.id, { text: "ተጠቃሚ አልተገኘም" });
   }
 
   if (action === "approve") {
-    const updated = activate30Days(targetId);
+    const updated = await activatePackage(targetId, pkgKey);
     await bot.sendMessage(
       query.message.chat.id,
-      `✅ የተጠቃሚ ${updated.name} (${targetId}) የ30 ቀን ፓኬጅ ተጀምሯል (እስከ ${updated.endDate.slice(0, 10)})።`
+      `✅ የተጠቃሚ ${updated.name} (${targetId}) የ${updated.packageDays} ቀን ፓኬጅ ተጀምሯል (እስከ ${updated.endDate.slice(0, 10)})።`
     );
     try {
       await bot.sendMessage(
         targetId,
-        `🎉 ክፍያዎ ተረጋግጧል! የ30 ቀን የጂም ፓኬጅዎ ተጀምሯል። የሚያበቃበት ቀን: ${updated.endDate.slice(0, 10)}`
+        `🎉 ክፍያዎ ተረጋግጧል! የ${updated.packageDays} ቀን የጂም ፓኬጅዎ ተጀምሯል። የሚያበቃበት ቀን: ${updated.endDate.slice(0, 10)}`
       );
     } catch (_) {}
     await bot.answerCallbackQuery(query.id, { text: "ጸድቋል!" });
   } else if (action === "reject") {
-    db.prepare("DELETE FROM pending_proofs WHERE user_id = ?").run(targetId);
-    await bot.sendMessage(query.message.chat.id, `❌ የተጠቃሚ ${targetUser.name} (${targetId}) ክፍያ ውድቅ ተደርጓል።`);
-    try {
-      await bot.sendMessage(targetId, "❌ የላኩት የክፍያ ማረጋገጫ ውድቅ ተደርጓል። እባክዎ እንደገና ያረጋግጡ።");
-    } catch (_) {}
-    await bot.answerCallbackQuery(query.id, { text: "ውድቅ ተደርጓል" });
+    adminAwaitingReject.set(actorId, targetId);
+    await bot.sendMessage(
+      query.message.chat.id,
+      `❌ የተጠቃሚ ${targetUser.name} (${targetId}) ክፍያ ለምን ውድቅ እንደተደረገ ምክንያቱን ይጻፉ (ወይም "-" ይላኩ):`
+    );
+    await bot.answerCallbackQuery(query.id, { text: "ምክንያት ይጻፉ" });
   }
 });
 
@@ -658,45 +1016,68 @@ function auth(req, res, next) {
   req.tgId = id;
   next();
 }
-function adminOnly(req, res, next) {
-  if (!isAdmin(req.tgId)) return res.status(403).json({ error: "አድሚን አይደሉም" });
+async function adminOnly(req, res, next) {
+  if (!(await isAdmin(req.tgId))) return res.status(403).json({ error: "አድሚን አይደሉም" });
   next();
 }
 // AUTH-END
 
-app.get("/api/member", auth, (req, res) => {
+app.get("/api/member", auth, async (req, res) => {
   const userId = req.tgId;
-  const row = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  const row = await db.get("SELECT * FROM users WHERE id = ?", [userId]);
   if (!row) {
     return res.json({
       id: userId,
       name: "አዲስ አባል",
       phone: "",
       status: "pending",
+      packageKey: "1m",
+      packageDays: 30,
       daysLeft: 0,
       currentDay: 0,
+      streakDays: 0,
+      checkedInToday: false,
       startDate: null,
       endDate: null,
+      paymentInfo: { telebirr: TELEBIRR_INFO, cbe: CBE_INFO },
+      packages: PACKAGES,
       ethiopianDate: toEthiopianDate(new Date()).formatted,
       motivationMessage: null
     });
   }
-  const state = syncUserState(row);
+  const state = await syncUserState(row);
   const motivationMessage = state.status === "active" ? buildDailyMotivationMessage(row, new Date()) : null;
-  res.json({ ...state, motivationMessage });
+  res.json({
+    ...state,
+    paymentInfo: { telebirr: TELEBIRR_INFO, cbe: CBE_INFO },
+    packages: PACKAGES,
+    motivationMessage
+  });
 });
 
-app.post("/api/proof", auth, (req, res) => {
-  const { name, proofText, photoBase64 } = req.body;
-  const idNum = req.tgId;
-  const existing = db.prepare("SELECT * FROM users WHERE id = ?").get(idNum);
-  const memberName = name || existing?.name || `User ${idNum}`;
+app.post("/api/checkin", auth, async (req, res) => {
+  const out = await performCheckin(req.tgId);
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  res.json(out);
+});
 
-  db.prepare(`
-    INSERT INTO users (id, name, username, status)
-    VALUES (?, ?, '', 'pending')
-    ON CONFLICT(id) DO UPDATE SET name = COALESCE(NULLIF(excluded.name, ''), users.name)
-  `).run(idNum, memberName);
+app.post("/api/proof", auth, async (req, res) => {
+  const { name, packageKey, proofText, photoBase64 } = req.body;
+  const idNum = req.tgId;
+  const existing = await db.get("SELECT * FROM users WHERE id = ?", [idNum]);
+  const memberName = name || existing?.name || `User ${idNum}`;
+  const pkg = getPackage(packageKey || existing?.package_key || "1m");
+
+  await db.run(
+    `INSERT INTO users (id, name, username, package_key, package_days, amount_paid, status)
+     VALUES (?, ?, '', ?, ?, ?, 'pending')
+     ON CONFLICT(id) DO UPDATE SET
+       name = COALESCE(NULLIF(excluded.name, ''), users.name),
+       package_key = excluded.package_key,
+       package_days = excluded.package_days,
+       amount_paid = excluded.amount_paid`,
+    [idNum, memberName, pkg.key, pkg.days, pkg.price]
+  );
 
   let photoPath = null;
   if (photoBase64 && typeof photoBase64 === "string" && photoBase64.includes(",")) {
@@ -707,25 +1088,30 @@ app.post("/api/proof", auth, (req, res) => {
     photoPath = `/uploads/${fileName}`;
   }
 
-  db.prepare(`
-    INSERT INTO pending_proofs (user_id, name, proof_text, photo_path, sent_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET
-      name = excluded.name,
-      proof_text = excluded.proof_text,
-      photo_path = COALESCE(excluded.photo_path, pending_proofs.photo_path),
-      sent_at = excluded.sent_at
-  `).run(idNum, memberName, proofText || "ክፍያ ተከፍሏል", photoPath, new Date().toISOString());
+  await db.run(
+    `INSERT INTO pending_proofs (user_id, name, package_key, proof_text, photo_path, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       name = excluded.name,
+       package_key = excluded.package_key,
+       proof_text = excluded.proof_text,
+       photo_path = COALESCE(excluded.photo_path, pending_proofs.photo_path),
+       sent_at = excluded.sent_at`,
+    [idNum, memberName, pkg.key, proofText || "ክፍያ ተከፍሏል", photoPath, new Date().toISOString()]
+  );
 
   res.json({ ok: true, photoPath });
 });
 
-app.get("/api/admin/overview", auth, adminOnly, (req, res) => {
+app.get("/api/admin/overview", auth, adminOnly, async (req, res) => {
   const search = (req.query.search || "").trim().toLowerCase();
   const statusFilter = (req.query.status || "all").toLowerCase();
 
-  const allUsersRows = db.prepare("SELECT * FROM users ORDER BY id DESC").all();
-  const syncedUsers = allUsersRows.map(syncUserState);
+  const allUsersRows = await db.all("SELECT * FROM users ORDER BY id DESC");
+  const syncedUsers = [];
+  for (const r of allUsersRows) {
+    syncedUsers.push(await syncUserState(r));
+  }
 
   const filteredUsers = syncedUsers.filter((u) => {
     const matchesSearch =
@@ -738,52 +1124,145 @@ app.get("/api/admin/overview", auth, adminOnly, (req, res) => {
     return matchesSearch && matchesStatus;
   });
 
-  const admins = db.prepare("SELECT id, role, created_at FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC").all();
-  const pendingProofs = db.prepare("SELECT * FROM pending_proofs ORDER BY sent_at DESC").all();
+  const nowPrefix = new Date().toISOString().slice(0, 7);
+  const paymentsRows = await db.all("SELECT amount, paid_at FROM payments");
+  const monthlyRevenue = paymentsRows
+    .filter((p) => String(p.paid_at || "").startsWith(nowPrefix))
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const totalRevenue = paymentsRows.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+  const activeCount = syncedUsers.filter((u) => u.status === "active").length;
+  const expiringSoonCount = syncedUsers.filter((u) => u.status === "active" && u.daysLeft <= REMINDER_DAYS).length;
+
+  const admins = await db.all("SELECT id, role, created_at FROM admins ORDER BY CASE WHEN role='super' THEN 0 ELSE 1 END, id ASC");
+  const pendingProofs = await db.all("SELECT * FROM pending_proofs ORDER BY sent_at DESC");
+  const subAdminCount = await getSubAdminCount();
 
   res.json({
     superAdminId: SUPER_ADMIN_ID,
     admins,
-    subAdminCount: getSubAdminCount(),
+    subAdminCount,
     maxSubAdmins: MAX_SUB_ADMINS,
+    packages: PACKAGES,
+    report: {
+      monthlyRevenue,
+      totalRevenue,
+      activeCount,
+      totalMembers: syncedUsers.length,
+      expiringSoonCount
+    },
     pendingProofs,
     users: filteredUsers
   });
 });
 
-app.post("/api/admin/start-user", auth, adminOnly, (req, res) => {
-  const { targetUserId } = req.body;
-  const updated = activate30Days(targetUserId);
+app.post("/api/admin/start-user", auth, adminOnly, async (req, res) => {
+  const { targetUserId, packageKey } = req.body;
+  const pending = await db.get("SELECT package_key FROM pending_proofs WHERE user_id = ?", [Number(targetUserId)]);
+  const chosenKey = packageKey || pending?.package_key || "1m";
+  const updated = await activatePackage(targetUserId, chosenKey);
   if (!updated) return res.status(404).json({ error: "ተጠቃሚ አልተገኘም" });
+
+  try {
+    await bot.sendMessage(
+      Number(targetUserId),
+      `🎉 ክፍያዎ ተረጋግጧል! የ${updated.packageDays} ቀን የጂም ፓኬጅዎ ተጀምሯል። የሚያበቃበት ቀን: ${updated.endDate.slice(0, 10)}`
+    );
+  } catch (_) {}
 
   res.json({ ok: true, user: updated });
 });
 
-app.post("/api/admin/add-subadmin", auth, (req, res) => {
+app.post("/api/admin/reject-user", auth, adminOnly, async (req, res) => {
+  const { targetUserId, reason } = req.body;
+  const out = await rejectUserProof(targetUserId, reason);
+  if (!out) return res.status(404).json({ error: "ተጠቃሚ አልተገኘም" });
+  res.json({ ok: true, ...out });
+});
+
+app.post("/api/admin/freeze-user", auth, adminOnly, async (req, res) => {
+  const { targetUserId } = req.body;
+  const updated = await freezeUserPackage(targetUserId);
+  if (!updated) return res.status(400).json({ error: "ፓኬጁን ማቆም አልተቻለም (ንቁ መሆን አለበት)" });
+  try {
+    await bot.sendMessage(Number(targetUserId), `❄️ የጂም ፓኬጅዎ ለጊዜው ቆሟል (${updated.daysLeft} ቀን ተጠብቆልዎታል)።`);
+  } catch (_) {}
+  res.json({ ok: true, user: updated });
+});
+
+app.post("/api/admin/unfreeze-user", auth, adminOnly, async (req, res) => {
+  const { targetUserId } = req.body;
+  const updated = await unfreezeUserPackage(targetUserId);
+  if (!updated) return res.status(400).json({ error: "ፓኬጁን ማስቀጠል አልተቻለም" });
+  try {
+    await bot.sendMessage(Number(targetUserId), `▶️ የጂም ፓኬጅዎ እንደገና ተጀምሯል! የሚያበቃበት ቀን: ${updated.endDate.slice(0, 10)}`);
+  } catch (_) {}
+  res.json({ ok: true, user: updated });
+});
+
+app.post("/api/admin/broadcast", auth, adminOnly, async (req, res) => {
+  const message = String(req.body?.message || "").trim();
+  if (!message) return res.status(400).json({ error: "የመልዕክት ጽሑፍ ያስገቡ" });
+  const stats = await broadcastToAllUsers(message);
+  res.json({ ok: true, ...stats });
+});
+
+app.get("/api/admin/export-csv", auth, adminOnly, async (req, res) => {
+  const rows = await db.all("SELECT * FROM users ORDER BY id DESC");
+  const synced = [];
+  for (const r of rows) synced.push(await syncUserState(r));
+
+  const headers = ["ID", "Name", "Username", "Phone", "Status", "PackageDays", "DaysLeft", "StreakDays", "LastCheckin", "StartDate", "EndDate"];
+  const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+  const lines = [
+    headers.map(escapeCsv).join(","),
+    ...synced.map((u) =>
+      [
+        u.id,
+        u.name,
+        u.username,
+        u.phone,
+        u.status,
+        u.packageDays,
+        u.daysLeft,
+        u.streakDays,
+        u.lastCheckinDate || "",
+        u.startDate ? u.startDate.slice(0, 10) : "",
+        u.endDate ? u.endDate.slice(0, 10) : ""
+      ]
+        .map(escapeCsv)
+        .join(",")
+    )
+  ];
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="gym_members.csv"');
+  res.send("\uFEFF" + lines.join("\n"));
+});
+
+app.post("/api/admin/add-subadmin", auth, async (req, res) => {
   const { newAdminId } = req.body;
   if (!isSuperAdmin(req.tgId)) {
     return res.status(403).json({ error: "ዋናው አድሚን ብቻ አዲስ አድሚን መሰየም ይችላል" });
   }
-  if (getSubAdminCount() >= MAX_SUB_ADMINS) {
+  const countBefore = await getSubAdminCount();
+  if (countBefore >= MAX_SUB_ADMINS) {
     return res.status(400).json({ error: `ከፍተኛው የ${MAX_SUB_ADMINS} ተጨማሪ አድሚኖች ገደብ ሞልቷል` });
   }
   const idNum = Number(newAdminId);
   if (!idNum) return res.status(400).json({ error: "ትክክለኛ ID ያስገቡ" });
   if (isSuperAdmin(idNum)) return res.status(400).json({ error: "ዋናው አድሚን ቀድሞውኑ አለ" });
 
-  db.prepare(`
-    INSERT OR IGNORE INTO admins (id, role, created_at)
-    VALUES (?, 'sub', ?)
-  `).run(idNum, new Date().toISOString());
+  await db.run("INSERT OR IGNORE INTO admins (id, role, created_at) VALUES (?, 'sub', ?)", [idNum, new Date().toISOString()]);
 
   res.json({
     ok: true,
-    subAdminCount: getSubAdminCount(),
-    admins: db.prepare("SELECT id, role FROM admins").all()
+    subAdminCount: await getSubAdminCount(),
+    admins: await db.all("SELECT id, role FROM admins")
   });
 });
 
-app.post("/api/admin/remove-subadmin", auth, (req, res) => {
+app.post("/api/admin/remove-subadmin", auth, async (req, res) => {
   const { targetAdminId } = req.body;
   if (!isSuperAdmin(req.tgId)) {
     return res.status(403).json({ error: "ዋናው አድሚን ብቻ ንዑስ አድሚን ማንሳት ይችላል" });
@@ -793,14 +1272,23 @@ app.post("/api/admin/remove-subadmin", auth, (req, res) => {
     return res.status(400).json({ error: "ዋናውን አድሚን ማንሳት አይቻልም" });
   }
 
-  db.prepare("DELETE FROM admins WHERE id = ? AND role = 'sub'").run(idNum);
+  await db.run("DELETE FROM admins WHERE id = ? AND role = 'sub'", [idNum]);
   res.json({
     ok: true,
-    subAdminCount: getSubAdminCount(),
-    admins: db.prepare("SELECT id, role FROM admins").all()
+    subAdminCount: await getSubAdminCount(),
+    admins: await db.all("SELECT id, role FROM admins")
   });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Gym server running on http://localhost:${PORT} | Super Admin: ${SUPER_ADMIN_ID}`);
-});
+initDatabase()
+  .then(() => {
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(
+        `Gym server running on http://localhost:${PORT} | DB: ${useTurso ? "Turso" : "SQLite"} | Super Admin: ${SUPER_ADMIN_ID}`
+      );
+    });
+  })
+  .catch((err) => {
+    console.error("Failed to initialize database:", err);
+    process.exit(1);
+  });
